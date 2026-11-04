@@ -623,6 +623,8 @@ class EventQueue
     //! List of events added by other threads to this event queue.
     AsyncQueue<Event *> async_queue;
 
+    Tick next_progress_tick = 100000;
+    
     /**
      * Lock protecting event handling.
      *
