@@ -33,6 +33,7 @@
 #include <mutex>
 
 #include "base/logging.hh"
+#include "base/thread.hh"
 #include "sim/eventq.hh"
 #include "sim/global_event.hh"
 
@@ -252,6 +253,7 @@ SimulatorThreads::finishPhase() noexcept
 void
 SimulatorThreads::thread_main(uint32_t worker_id)
 {
+    blockSignal(SIGINT);
     while (true) {
         barrier.arrive_and_wait();
         if (terminate) {
