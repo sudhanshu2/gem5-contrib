@@ -224,8 +224,10 @@ doSimLoop(EventQueue *eventq)
         // handleAsyncInsertions(), and any newly inserted cross-queue
         // event is guaranteed to have a timestamp in at least the next
         // quantum (never the current quantum).
-        std::lock_guard<EventQueue> lock(*eventq);
-        eventq->handleAsyncInsertions();
+        if (eventq->hasAsyncInsertions()) {
+          std::lock_guard<EventQueue> lock(*eventq);
+          eventq->handleAsyncInsertions();
+        }
     }
 
     bool mainQueue = eventq == getEventQueue(0);
