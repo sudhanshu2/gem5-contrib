@@ -46,6 +46,7 @@
 #include <memory>
 #include <string>
 
+#include "base/async_queue.hh"
 #include "base/debug.hh"
 #include "base/fair_adaptive_mutex.hh"
 #include "base/flags.hh"
@@ -620,7 +621,7 @@ class EventQueue
     FairAdaptiveMutex async_queue_mutex;
 
     //! List of events added by other threads to this event queue.
-    std::list<Event*> async_queue;
+    AsyncQueue<Event *> async_queue;
 
     /**
      * Lock protecting event handling.
@@ -928,6 +929,15 @@ class EventQueue
     void dump() const;
 
     bool debugVerify() const;
+
+    /**
+     * Returns true if there are any pending async events.
+     */
+    bool
+    hasAsyncInsertions()
+    {
+        return async_queue.size() > 0;
+    }
 
     /**
      * Function for moving events from the async_queue to the main queue.
