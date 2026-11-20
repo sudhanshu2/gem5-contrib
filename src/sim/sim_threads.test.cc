@@ -85,6 +85,7 @@ class SimThreadsTest : public ::testing::Test
         }
         curEventQueue(mainEventQueue[0]);
         inParallelMode = (count > 1);
+        simQuantum = 100;
     }
 
     void
@@ -97,6 +98,7 @@ class SimThreadsTest : public ::testing::Test
         mainEventQueue.clear();
         numMainEventQueues = 0;
         numSimThreads = 0;
+        simQuantum = 0;
         doSimLoopHook = nullptr;
         curEventQueue(nullptr);
     }
@@ -189,11 +191,6 @@ TEST_F(SimThreadsTest, DynamicDispatchProcessesGlobalEventsOnce)
     constexpr uint32_t num_threads = 2;
     setupQueues(num_queues);
 
-    for (uint32_t i = 0; i < num_queues; ++i) {
-        mainEventQueue[i]->setNextSimQuantum(100);
-    }
-    GlobalSyncEvent sync_event(100, 100, EventBase::Minimum_Pri, 0);
-
     std::vector<Tick> local_ticks(num_queues, 0);
     for (uint32_t i = 0; i < num_queues; ++i) {
         Tick target_tick = 50 + i * 60;
@@ -220,8 +217,6 @@ TEST_F(SimThreadsTest, DynamicDispatchProcessesGlobalEventsOnce)
         EXPECT_EQ(local_ticks[i], 50 + i * 60);
         EXPECT_EQ(mainEventQueue[i]->getCurTick(), 400);
     }
-
-    sync_event.deschedule();
 }
 
 TEST_F(SimThreadsTest, StaticMappingBindsWorkerToQueue)
@@ -229,10 +224,6 @@ TEST_F(SimThreadsTest, StaticMappingBindsWorkerToQueue)
     constexpr uint32_t num_queues = 4;
     setupQueues(num_queues);
 
-    for (uint32_t i = 0; i < num_queues; ++i) {
-        mainEventQueue[i]->setNextSimQuantum(100);
-    }
-    GlobalSyncEvent sync_event(100, 100, EventBase::Minimum_Pri, 0);
     TestExitGlobalEvent exit_event(400);
 
     std::mutex record_mutex;
@@ -273,8 +264,6 @@ TEST_F(SimThreadsTest, StaticMappingBindsWorkerToQueue)
     }
     EXPECT_EQ(queue_threads[0][0], main_tid);
     EXPECT_EQ(distinct_threads.size(), num_queues);
-
-    sync_event.deschedule();
 }
 
 TEST_F(SimThreadsTest, GlobalExitEventEndsPassAndIsReturnedUnreleased)
@@ -282,10 +271,6 @@ TEST_F(SimThreadsTest, GlobalExitEventEndsPassAndIsReturnedUnreleased)
     constexpr uint32_t num_queues = 3;
     setupQueues(num_queues);
 
-    for (uint32_t i = 0; i < num_queues; ++i) {
-        mainEventQueue[i]->setNextSimQuantum(100);
-    }
-    GlobalSyncEvent sync_event(100, 100, EventBase::Minimum_Pri, 0);
     TestExitGlobalEvent exit_event(200);
 
     std::vector<Tick> later_ticks(num_queues, 0);
@@ -307,8 +292,6 @@ TEST_F(SimThreadsTest, GlobalExitEventEndsPassAndIsReturnedUnreleased)
         EXPECT_EQ(later_ticks[i], 0);
         EXPECT_FALSE(mainEventQueue[i]->empty());
     }
-
-    sync_event.deschedule();
 }
 
 class OrderedAutoDeleteGlobalEvent
@@ -373,11 +356,6 @@ TEST_F(SimThreadsTest, AutoDeleteGlobalEventReleasesSlotZeroLast)
     constexpr uint32_t num_queues = 4;
     setupQueues(num_queues);
 
-    for (uint32_t i = 0; i < num_queues; ++i) {
-        mainEventQueue[i]->setNextSimQuantum(100);
-    }
-    GlobalSyncEvent sync_event(100, 100, EventBase::Minimum_Pri, 0);
-
     std::vector<uint32_t> release_order;
     size_t slots_before_delete = 0;
     new OrderedAutoDeleteGlobalEvent(150, &release_order,
@@ -394,19 +372,12 @@ TEST_F(SimThreadsTest, AutoDeleteGlobalEventReleasesSlotZeroLast)
     const std::vector<uint32_t> expected_order = {3, 2, 1, 0};
     EXPECT_EQ(release_order, expected_order);
     EXPECT_EQ(slots_before_delete, num_queues);
-
-    sync_event.deschedule();
 }
 
 TEST_F(SimThreadsTest, SecondPassOnSameSimulatorThreadsSucceeds)
 {
     constexpr uint32_t num_queues = 4;
     setupQueues(num_queues);
-
-    for (uint32_t i = 0; i < num_queues; ++i) {
-        mainEventQueue[i]->setNextSimQuantum(100);
-    }
-    GlobalSyncEvent sync_event(100, 100, EventBase::Minimum_Pri, 0);
 
     TestExitGlobalEvent exit1(200);
     numSimThreads = 2;
@@ -431,8 +402,6 @@ TEST_F(SimThreadsTest, SecondPassOnSameSimulatorThreadsSucceeds)
         EXPECT_EQ(pass2_ticks[i], 350);
         EXPECT_EQ(mainEventQueue[i]->getCurTick(), 500);
     }
-
-    sync_event.deschedule();
 }
 
 class ScopedReleaseGlobalEvent : public GlobalEvent
