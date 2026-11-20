@@ -278,6 +278,46 @@ class GlobalSyncEvent : public BaseGlobalEventTemplate<GlobalSyncEvent>
     Tick repeat;
 };
 
+/**
+ * Unlike GlobalSyncEvent, GlobalFastSyncEvent requires BarrierEvent to be
+ * rescheduled manually. This is possible only if it is scheduled with
+ * Minimum_Pri to make it the first event to execute for the tick.
+ */
+class GlobalFastSyncEvent : public BaseGlobalEventTemplate<GlobalFastSyncEvent>
+{
+  public:
+    typedef BaseGlobalEventTemplate<GlobalFastSyncEvent> Base;
+
+    class BarrierEvent : public Base::BarrierEvent
+    {
+      public:
+        BarrierEvent(Base *global_event, Priority p, Flags f)
+            : Base::BarrierEvent(global_event, p, f)
+        {}
+    };
+
+    GlobalFastSyncEvent(Priority p, Flags f) : Base(p, f) {}
+
+    virtual ~GlobalFastSyncEvent() {}
+
+    void
+    process() override
+    {}
+
+    const char *
+    description() const override
+    {
+        return "GlobalFastSyncEvent";
+    }
+
+    Event *
+    getBarrierEvent(uint32_t eventq_idx) const
+    {
+        assert(eventq_idx < barrierEvent.size());
+        return barrierEvent[eventq_idx];
+    }
+};
+
 } // namespace gem5
 
 #endif // __SIM_GLOBAL_EVENT_HH__

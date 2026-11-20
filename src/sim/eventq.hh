@@ -614,7 +614,7 @@ class EventQueue
     std::string objName;
     Event *head;
     Tick _curTick;
-    Tick _nextSimQuantum;
+    std::atomic<Tick> _nextSimQuantum;
 
     //! List of events added by other threads to this event queue.
     AsyncQueue<Event *> async_queue;
@@ -748,7 +748,11 @@ class EventQueue
     void name(const std::string &st) { objName = st; }
     /** @}*/ //end of api_eventq group
 
-    void setNextSimQuantum(Tick when) { _nextSimQuantum = when; }
+    void
+    setNextSimQuantum(Tick when)
+    {
+        _nextSimQuantum.store(when, std::memory_order_relaxed);
+    }
 
     /**
      * Tick of the next global synchronization point. Asynchronously
@@ -758,7 +762,7 @@ class EventQueue
     Tick
     nextSimQuantum() const
     {
-        return _nextSimQuantum;
+        return _nextSimQuantum.load(std::memory_order_relaxed);
     }
 
     /**

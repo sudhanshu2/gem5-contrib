@@ -32,11 +32,13 @@
 #include <atomic>
 #include <barrier>
 #include <cstdint>
+#include <memory>
 #include <thread>
 #include <vector>
 
 #include "base/compiler.hh"
 #include "sim/eventq.hh"
+#include "sim/global_event.hh"
 
 namespace gem5
 {
@@ -84,6 +86,9 @@ class SimulatorThreads
     GEM5_NO_INLINE void runPhases(uint32_t worker_id);
     GEM5_NO_INLINE void finishPhase() noexcept;
     GEM5_NO_INLINE void thread_main(uint32_t worker_id);
+    GEM5_NO_INLINE Event *serviceEventQueue(uint32_t eventq_idx);
+    GEM5_NO_INLINE void scheduleSimQuantum(uint32_t eventq_idx, Tick when);
+    GEM5_NO_INLINE void descheduleSimQuantum();
 
     std::atomic<bool> terminate;
     uint32_t numThreads;
@@ -94,6 +99,7 @@ class SimulatorThreads
     std::vector<std::thread> threads;
     std::barrier<> barrier;
     std::barrier<FinishPhase> phaseBarrier;
+    std::unique_ptr<GlobalFastSyncEvent> simQuantumEvent;
 };
 
 } // namespace gem5

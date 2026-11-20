@@ -473,7 +473,7 @@ void
 EventQueue::asyncInsert(Event *event)
 {
     gem5_assert(
-        event->when() >= _nextSimQuantum,
+        event->when() >= nextSimQuantum(),
         "Asynchronous event must be scheduled after the next sim quantum");
     event->trace("async inserted");
     async_queue.push(event);
