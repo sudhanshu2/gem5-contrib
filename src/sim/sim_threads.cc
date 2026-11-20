@@ -51,6 +51,8 @@ SimulatorThreads::SimulatorThreads()
       phaseBarrier(numThreads, FinishPhase{this})
 {
     threads.reserve(numThreads - 1);
+    simQuantumEvent =
+        std::make_unique<GlobalFastSyncEvent>(EventBase::Minimum_Pri, 0);
 }
 
 SimulatorThreads::~SimulatorThreads()
@@ -69,6 +71,23 @@ Event *
 SimulatorThreads::runUntilLocalExit()
 {
     assert(!terminate);
+
+    if (numMainEventQueues > 1) {
+        assert(simQuantum > 0);
+        Tick firstSimQuantum = curTick() + simQuantum;
+        for (uint32_t i = 0; i < numMainEventQueues; i++) {
+            EventQueue *eventq = mainEventQueue[i];
+            Event *simQuantumBarrier = simQuantumEvent->getBarrierEvent(i);
+            curEventQueue(eventq);
+            eventq->setNextSimQuantum(firstSimQuantum);
+            eventq->schedule(simQuantumBarrier, firstSimQuantum);
+        }
+        curEventQueue(mainEventQueue[0]);
+    }
+
+    for (uint32_t i = 0; i < numMainEventQueues; i++) {
+        phaseEvents[i] = nullptr;
+    }
 
     // Start subordinate threads if needed.
     if (threads.empty() && numThreads > 1) {
@@ -90,6 +109,11 @@ SimulatorThreads::runUntilLocalExit()
     barrier.arrive_and_wait();
     runPhases(0);
     barrier.arrive_and_wait();
+
+    // Do not leave quantum barriers scheduled between simulate()
+    // calls; the next call schedules a fresh quantum from its own
+    // curTick().
+    descheduleSimQuantum();
 
     curEventQueue(mainEventQueue[0]);
     return phaseExitEvent;
@@ -164,14 +188,13 @@ SimulatorThreads::runPhases(uint32_t worker_id)
         // thread that services the CPU's event queue) to always keep the same
         // thread on the same queue across phases.
         if (numThreads == numMainEventQueues) {
-            phaseEvents[worker_id] = doSimLoop(mainEventQueue[worker_id]);
+            serviceEventQueue(worker_id);
         } else {
             // Each thread should service at least one event queue, and so we
             // dynamically assign only event queues > number of worker threads
             uint32_t eventq_idx = worker_id;
             do {
-                phaseEvents[eventq_idx] =
-                    doSimLoop(mainEventQueue[eventq_idx]);
+                serviceEventQueue(eventq_idx);
                 eventq_idx = nextQueue.fetch_add(1, std::memory_order_relaxed);
             } while (eventq_idx < numMainEventQueues);
         }
@@ -190,6 +213,12 @@ SimulatorThreads::finishPhase() noexcept
     // Reset the dynamic-dispatch queue counter for the next phase
     // before phaseBarrier releases the worker threads.
     nextQueue.store(numThreads, std::memory_order_relaxed);
+
+#ifdef NDEBUG
+    if (phaseEvents[0] == simQuantumEvent->getBarrierEvent(0)) {
+        return;
+    }
+#endif
 
     // doSimLoop() only returns nullptr when mainEventQueue[0] exits
     // early due to an async_exception (e.g., a Python exception).
@@ -262,6 +291,44 @@ SimulatorThreads::thread_main(uint32_t worker_id)
         }
         runPhases(worker_id);
         barrier.arrive_and_wait();
+    }
+}
+
+/**
+ * Schedules a sim quantum on an event queue, if needed, and then calls
+ * doSimLoop().
+ */
+void
+SimulatorThreads::serviceEventQueue(uint32_t eventq_idx)
+{
+    Event *simQuantumBarrier = simQuantumEvent->getBarrierEvent(eventq_idx);
+    EventQueue *eventq = mainEventQueue[eventq_idx];
+
+    if (phaseEvents[eventq_idx] == simQuantumBarrier) {
+        eventq->setNextSimQuantum(eventq->getCurTick() + simQuantum);
+    }
+
+    phaseEvents[eventq_idx] = doSimLoop(eventq);
+
+    if (phaseEvents[eventq_idx] == simQuantumBarrier) {
+        std::lock_guard<EventQueue> lock(*eventq);
+        curEventQueue(eventq);
+        eventq->schedule(simQuantumBarrier, eventq->getCurTick() + simQuantum);
+    }
+}
+
+void
+SimulatorThreads::descheduleSimQuantum()
+{
+    for (uint32_t i = 0; i < numMainEventQueues; i++) {
+        Event *simQuantumBarrier = simQuantumEvent->getBarrierEvent(i);
+        // Descheduling simQuantumBarrier event preserves a clean state
+        if (simQuantumBarrier->scheduled()) {
+            EventQueue *eventq = mainEventQueue[i];
+            curEventQueue(eventq);
+            std::lock_guard<EventQueue> lock(*eventq);
+            eventq->deschedule(simQuantumBarrier);
+        }
     }
 }
 
