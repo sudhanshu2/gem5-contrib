@@ -31,7 +31,6 @@
 #include <cassert>
 #include <cstdint>
 #include <mutex>
-#include <utility>
 
 #include "base/logging.hh"
 #include "sim/eventq.hh"
@@ -40,10 +39,9 @@
 namespace gem5
 {
 
-SimulatorThreads::SimulatorThreads(QueueServiceFn service_queue)
+SimulatorThreads::SimulatorThreads()
     : terminate(false),
       numThreads(selectNumThreads()),
-      serviceQueue(std::move(service_queue)),
       nextQueue(0),
       phaseEvents(numMainEventQueues, nullptr),
       phaseExitEvent(nullptr),
@@ -121,31 +119,6 @@ SimulatorThreads::terminateThreads()
     threads.clear();
 }
 
-Event *
-SimulatorThreads::defaultServiceQueue(EventQueue *eventq)
-{
-    curEventQueue(eventq);
-    {
-        // Lock *eventq while draining async_queue at the start of the
-        // quantum. In dynamic dispatch (numThreads < numMainEventQueues),
-        // another worker thread already servicing queue 1 in the new quantum
-        // may enqueue a cross-queue event onto queue 2's async_queue before
-        // queue 2 has drained its async_queue from the previous quantum.
-        // Holding *eventq serializes that insertion against
-        // handleAsyncInsertions(), and any newly inserted cross-queue
-        // event is guaranteed to have a timestamp in at least the next
-        // quantum (never the current quantum).
-        std::lock_guard<EventQueue> lock(*eventq);
-        eventq->handleAsyncInsertions();
-    }
-    while (!eventq->empty()) {
-        if (Event *ev = eventq->serviceOne()) {
-            return ev;
-        }
-    }
-    return nullptr;
-}
-
 uint32_t
 SimulatorThreads::selectNumThreads()
 {
@@ -171,7 +144,7 @@ SimulatorThreads::selectNumThreads()
  * mainEventQueue[worker_id] in every phase. When numThreads <
  * numMainEventQueues, the N worker threads dynamically self-schedule queues
  * from [0, numMainEventQueues) off the shared atomic counter nextQueue. For
- * each queue q, serviceQueue() processes events until EventQueue::serviceOne()
+ * each queue q, doSimLoop() processes events until EventQueue::serviceOne()
  * encounters a BaseGlobalEvent::BarrierEvent and returns it unprocessed,
  * storing that barrier event in phaseEvents[q]. Once all numMainEventQueues
  * queues have stopped at their barrier event for the phase, all N
@@ -190,14 +163,14 @@ SimulatorThreads::runPhases(uint32_t worker_id)
         // thread that services the CPU's event queue) to always keep the same
         // thread on the same queue across phases.
         if (numThreads == numMainEventQueues) {
-            phaseEvents[worker_id] = serviceQueue(mainEventQueue[worker_id]);
+            phaseEvents[worker_id] = doSimLoop(mainEventQueue[worker_id]);
         } else {
             while (true) {
                 uint32_t q = nextQueue++;
                 if (q >= numMainEventQueues) {
                     break;
                 }
-                phaseEvents[q] = serviceQueue(mainEventQueue[q]);
+                phaseEvents[q] = doSimLoop(mainEventQueue[q]);
             }
         }
         phaseBarrier.arrive_and_wait();
