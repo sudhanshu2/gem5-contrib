@@ -926,6 +926,12 @@ class EventQueue
 
     bool debugVerify() const;
 
+    bool
+    hasAsyncInsertions()
+    {
+        return async_queue.size() > 0;
+    }
+
     /**
      * Function for moving events from the async_queue to the main queue.
      */

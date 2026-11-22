@@ -180,17 +180,9 @@ doSimLoop(EventQueue *eventq)
     // set the per thread current eventq pointer
     curEventQueue(eventq);
     {
-        // Lock *eventq while draining async_queue at the start of the
-        // quantum. In dynamic dispatch (numThreads < numQueues), another
-        // worker thread already servicing queue 1 in the new quantum may
-        // enqueue a cross-queue event onto queue 2's async_queue before
-        // queue 2 has drained its async_queue from the previous quantum.
-        // Holding *eventq serializes that insertion against
-        // handleAsyncInsertions(), and any newly inserted cross-queue
-        // event is guaranteed to have a timestamp in at least the next
-        // quantum (never the current quantum).
-        std::lock_guard<EventQueue> lock(*eventq);
-        eventq->handleAsyncInsertions();
+        if (eventq->hasAsyncInsertions()) {
+            eventq->handleAsyncInsertions();
+        }
     }
 
     bool mainQueue = eventq == getEventQueue(0);
