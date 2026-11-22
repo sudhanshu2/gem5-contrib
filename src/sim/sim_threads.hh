@@ -60,12 +60,11 @@ class SimulatorThreads
   public:
     using QueueServiceFn = std::function<Event *(EventQueue *)>;
 
-    SimulatorThreads() = delete;
     SimulatorThreads(const SimulatorThreads &) = delete;
     SimulatorThreads &operator=(SimulatorThreads &) = delete;
 
-    SimulatorThreads(uint32_t num_queues, uint32_t num_threads = 0,
-                     QueueServiceFn service_queue = defaultServiceQueue);
+    explicit SimulatorThreads(
+        QueueServiceFn service_queue = defaultServiceQueue);
     ~SimulatorThreads();
 
     Event *runUntilLocalExit();
@@ -83,14 +82,12 @@ class SimulatorThreads
         }
     };
 
-    static uint32_t selectNumThreads(uint32_t num_queues,
-                                     uint32_t requested_threads);
+    uint32_t selectNumThreads();
     void runPhases(uint32_t worker_id);
     void finishPhase() noexcept;
     void thread_main(uint32_t worker_id);
 
     std::atomic<bool> terminate;
-    uint32_t numQueues;
     uint32_t numThreads;
     QueueServiceFn serviceQueue;
     std::atomic<uint32_t> nextQueue;
