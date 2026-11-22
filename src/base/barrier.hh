@@ -73,7 +73,7 @@ namespace gem5
 
 struct NoOpBarrierCompletion
 {
-    void
+    GEM5_NO_INLINE void
     operator()() const noexcept
     {}
 };
@@ -84,16 +84,18 @@ template <typename CompletionFunction = NoOpBarrierCompletion> class Barrier
     /** Spin budget before a waiter parks (100 microseconds). */
     static constexpr std::chrono::nanoseconds defaultSpinBudget{100000};
 
-    explicit Barrier(uint32_t expected)
+    GEM5_NO_INLINE explicit Barrier(uint32_t expected)
         : Barrier(expected, {}, defaultSpinBudget)
     {}
 
     /** Barrier for `expected` threads with the default spin budget. */
+    GEM5_NO_INLINE
     Barrier(uint32_t expected, CompletionFunction completion)
         : Barrier(expected, std::move(completion), defaultSpinBudget)
     {}
 
     /** Barrier with an explicit spin budget (zero parks at once). */
+    GEM5_NO_INLINE
     Barrier(uint32_t expected, CompletionFunction completion,
             std::chrono::nanoseconds spin_budget)
         : expected(expected),
@@ -103,7 +105,7 @@ template <typename CompletionFunction = NoOpBarrierCompletion> class Barrier
         panic_if(expected == 0, "Barrier needs at least one thread.");
     }
 
-    void
+    GEM5_NO_INLINE void
     arrive_and_wait()
     {
         const uint32_t gen = generation.load(std::memory_order_acquire);
@@ -154,7 +156,7 @@ template <typename CompletionFunction = NoOpBarrierCompletion> class Barrier
      * of `parked` before the wait pairs with the releaser's seq_cst
      * generation store and `parked` load (see arrive_and_wait).
      */
-    void
+    GEM5_NO_INLINE void
     park(uint32_t gen)
     {
         parked.fetch_add(1, std::memory_order_seq_cst);

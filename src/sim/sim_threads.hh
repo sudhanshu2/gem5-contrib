@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "base/barrier.hh"
+#include "base/compiler.hh"
 #include "sim/eventq.hh"
 
 namespace gem5
@@ -68,17 +69,17 @@ Event *doSimLoop(EventQueue *eventq);
 class SimulatorThreads
 {
   public:
-    SimulatorThreads();
+    GEM5_NO_INLINE SimulatorThreads();
 
     SimulatorThreads(const SimulatorThreads &) = delete;
     SimulatorThreads &operator=(SimulatorThreads &) = delete;
 
 
-    ~SimulatorThreads();
+    GEM5_NO_INLINE ~SimulatorThreads();
 
-    Event *runUntilLocalExit();
+    GEM5_NO_INLINE Event *runUntilLocalExit();
 
-    void terminateThreads();
+    GEM5_NO_INLINE void terminateThreads();
 
   protected:
     template <typename T> struct alignas(64) CacheAlignedData
@@ -89,29 +90,29 @@ class SimulatorThreads
     struct FinishPhase
     {
         SimulatorThreads *simThreads;
-        void
+        GEM5_NO_INLINE void
         operator()() const noexcept
         {
             simThreads->finishPhase();
         }
     };
 
-    static uint32_t selectNumThreads();
+    GEM5_NO_INLINE static uint32_t selectNumThreads();
 
     /**
      * Completion function for phaseBarrier. Runs single-threaded on the
      * last worker thread to arrive at the end of a phase while all other
      * worker threads are blocked at phaseBarrier.
      */
-    void finishPhase() noexcept;
+    GEM5_NO_INLINE void finishPhase() noexcept;
 
     // Deschedule the sim quantum barrier from every event queue that still
     // has it pending. Only called from the main thread while all
     // subordinate threads are parked on barrier.
-    void descheduleSimQuantum();
+    GEM5_NO_INLINE void descheduleSimQuantum();
 
     // non-async schedule sim quantum on eventq
-    void scheduleSimQuantum(uint32_t eventq_idx);
+    GEM5_NO_INLINE void scheduleSimQuantum(uint32_t eventq_idx);
 
     /**
      * The main function for all subordinate worker threads (workers
@@ -119,24 +120,25 @@ class SimulatorThreads
      * phase-by-phase alongside worker 0 until a global exit event is
      * reached, and synchronizes at barrier before returning to idle.
      */
-    void subordinateThreadMain(bool dynamic, uint32_t eventq_idx);
+    GEM5_NO_INLINE void
+    subordinateThreadMain(bool dynamic, uint32_t eventq_idx);
 
     /**
      * Static subordinate thread execution that only processes events on
      * eventq_idx
      */
-    void runStatic(uint32_t eventq_idx);
+    GEM5_NO_INLINE void runStatic(uint32_t eventq_idx);
 
     /**
      * The subordinate self-schedules threads (except event queue 0)
      */
-    void runSubordinateDynamic();
+    GEM5_NO_INLINE void runSubordinateDynamic();
 
     /**
      * The main thread self-schedules threads but also starts by processing
      * queue 0
      */
-    void runMainDynamic();
+    GEM5_NO_INLINE void runMainDynamic();
 
     std::atomic<bool> terminate;
     bool phaseExit;
