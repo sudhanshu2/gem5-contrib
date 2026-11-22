@@ -32,7 +32,6 @@
 #include <atomic>
 #include <barrier>
 #include <cstdint>
-#include <functional>
 #include <thread>
 #include <vector>
 
@@ -40,6 +39,8 @@
 
 namespace gem5
 {
+
+Event *doSimLoop(EventQueue *eventq);
 
 /**
  * Coordinates simulation execution across M main event queues using a pool of
@@ -58,18 +59,14 @@ namespace gem5
 class SimulatorThreads
 {
   public:
-    using QueueServiceFn = std::function<Event *(EventQueue *)>;
-
     SimulatorThreads(const SimulatorThreads &) = delete;
     SimulatorThreads &operator=(SimulatorThreads &) = delete;
 
-    explicit SimulatorThreads(
-        QueueServiceFn service_queue = defaultServiceQueue);
+    SimulatorThreads();
     ~SimulatorThreads();
 
     Event *runUntilLocalExit();
     void terminateThreads();
-    static Event *defaultServiceQueue(EventQueue *eventq);
 
   protected:
     struct FinishPhase
@@ -89,7 +86,6 @@ class SimulatorThreads
 
     std::atomic<bool> terminate;
     uint32_t numThreads;
-    QueueServiceFn serviceQueue;
     std::atomic<uint32_t> nextQueue;
     std::vector<Event *> phaseEvents;
     Event *phaseExitEvent;

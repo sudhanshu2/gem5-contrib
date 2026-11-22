@@ -29,6 +29,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <set>
 #include <thread>
@@ -40,6 +41,35 @@
 
 namespace gem5
 {
+namespace
+{
+
+std::function<void(EventQueue *)> doSimLoopHook;
+
+} // anonymous namespace
+
+/**
+ * Mirrors what doSimLoop() but minimizes compile time for test.
+ */
+Event *
+doSimLoop(EventQueue *eventq)
+{
+    if (doSimLoopHook) {
+        doSimLoopHook(eventq);
+    }
+    curEventQueue(eventq);
+    {
+        std::lock_guard<EventQueue> lock(*eventq);
+        eventq->handleAsyncInsertions();
+    }
+    while (!eventq->empty()) {
+        if (Event *ev = eventq->serviceOne()) {
+            return ev;
+        }
+    }
+    return nullptr;
+}
+
 namespace
 {
 
@@ -67,6 +97,7 @@ class SimThreadsTest : public ::testing::Test
         mainEventQueue.clear();
         numMainEventQueues = 0;
         numSimThreads = 0;
+        doSimLoopHook = nullptr;
         curEventQueue(nullptr);
     }
 
@@ -207,7 +238,7 @@ TEST_F(SimThreadsTest, StaticMappingBindsWorkerToQueue)
     std::mutex record_mutex;
     std::vector<std::vector<std::thread::id>> queue_threads(num_queues);
 
-    auto service_fn = [&](EventQueue *eq) -> Event * {
+    doSimLoopHook = [&](EventQueue *eq) {
         uint32_t q_idx = 0;
         for (uint32_t i = 0; i < num_queues; ++i) {
             if (mainEventQueue[i] == eq) {
@@ -219,13 +250,12 @@ TEST_F(SimThreadsTest, StaticMappingBindsWorkerToQueue)
             std::lock_guard<std::mutex> guard(record_mutex);
             queue_threads[q_idx].push_back(std::this_thread::get_id());
         }
-        return SimulatorThreads::defaultServiceQueue(eq);
     };
 
     const std::thread::id main_tid = std::this_thread::get_id();
     // numSimThreads == 0 selects the default N == M static mapping.
     numSimThreads = 0;
-    SimulatorThreads threads(service_fn);
+    SimulatorThreads threads;
     Event *local_exit = threads.runUntilLocalExit();
 
     ASSERT_NE(local_exit, nullptr);
