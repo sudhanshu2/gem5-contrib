@@ -40,14 +40,12 @@
 namespace gem5
 {
 
-SimulatorThreads::SimulatorThreads(uint32_t num_queues, uint32_t num_threads,
-                                   QueueServiceFn service_queue)
+SimulatorThreads::SimulatorThreads(QueueServiceFn service_queue)
     : terminate(false),
-      numQueues(num_queues),
-      numThreads(selectNumThreads(num_queues, num_threads)),
+      numThreads(selectNumThreads()),
       serviceQueue(std::move(service_queue)),
       nextQueue(0),
-      phaseEvents(num_queues, nullptr),
+      phaseEvents(numMainEventQueues, nullptr),
       phaseExitEvent(nullptr),
       phaseExit(false),
       barrier(numThreads),
@@ -129,9 +127,9 @@ SimulatorThreads::defaultServiceQueue(EventQueue *eventq)
     curEventQueue(eventq);
     {
         // Lock *eventq while draining async_queue at the start of the
-        // quantum. In dynamic dispatch (numThreads < numQueues), another
-        // worker thread already servicing queue 1 in the new quantum may
-        // enqueue a cross-queue event onto queue 2's async_queue before
+        // quantum. In dynamic dispatch (numThreads < numMainEventQueues),
+        // another worker thread already servicing queue 1 in the new quantum
+        // may enqueue a cross-queue event onto queue 2's async_queue before
         // queue 2 has drained its async_queue from the previous quantum.
         // Holding *eventq serializes that insertion against
         // handleAsyncInsertions(), and any newly inserted cross-queue
@@ -149,20 +147,19 @@ SimulatorThreads::defaultServiceQueue(EventQueue *eventq)
 }
 
 uint32_t
-SimulatorThreads::selectNumThreads(uint32_t num_queues,
-                                   uint32_t requested_threads)
+SimulatorThreads::selectNumThreads()
 {
-    assert(num_queues >= 1);
-    if (requested_threads > num_queues) {
+    assert(numMainEventQueues >= 1);
+    if (numSimThreads > numMainEventQueues) {
         warn("Requested %u simulator threads for %u main event queues; "
              "clamping to %u\n",
-             requested_threads, num_queues, num_queues);
-        return num_queues;
+             numSimThreads, numMainEventQueues, numMainEventQueues);
+        return numMainEventQueues;
     }
-    if (requested_threads == 0) {
-        return num_queues;
+    if (numSimThreads == 0) {
+        return numMainEventQueues;
     }
-    return requested_threads;
+    return numSimThreads;
 }
 
 /**
@@ -170,13 +167,13 @@ SimulatorThreads::selectNumThreads(uint32_t num_queues,
  * phases (quanta, stat dumps, debug breaks, or exits) until a global
  * exit event or async_exception terminates the simulation pass.
  *
- * When numThreads == numQueues, worker_id statically services
- * mainEventQueue[worker_id] in every phase. When numThreads < numQueues,
- * the N worker threads dynamically self-schedule queues from
- * [0, numQueues) off the shared atomic counter nextQueue. For each
- * queue q, serviceQueue() processes events until EventQueue::serviceOne()
+ * When numThreads == numMainEventQueues, worker_id statically services
+ * mainEventQueue[worker_id] in every phase. When numThreads <
+ * numMainEventQueues, the N worker threads dynamically self-schedule queues
+ * from [0, numMainEventQueues) off the shared atomic counter nextQueue. For
+ * each queue q, serviceQueue() processes events until EventQueue::serviceOne()
  * encounters a BaseGlobalEvent::BarrierEvent and returns it unprocessed,
- * storing that barrier event in phaseEvents[q]. Once all numQueues
+ * storing that barrier event in phaseEvents[q]. Once all numMainEventQueues
  * queues have stopped at their barrier event for the phase, all N
  * worker threads synchronize at phaseBarrier, which invokes
  * finishPhase() on the last arriving thread before releasing the
@@ -187,17 +184,17 @@ void
 SimulatorThreads::runPhases(uint32_t worker_id)
 {
     do {
-        // Static 1:1 thread-to-queue mapping when numThreads == numQueues.
-        // This is required for KVM CPUs (which bind vCPU signal delivery,
-        // per-thread perf counters, and timers to the host OS thread that
-        // services the CPU's event queue) to always keep the same thread
-        // on the same queue across phases.
-        if (numThreads == numQueues) {
+        // Static 1:1 thread-to-queue mapping when numThreads ==
+        // numMainEventQueues. This is required for KVM CPUs (which bind vCPU
+        // signal delivery, per-thread perf counters, and timers to the host OS
+        // thread that services the CPU's event queue) to always keep the same
+        // thread on the same queue across phases.
+        if (numThreads == numMainEventQueues) {
             phaseEvents[worker_id] = serviceQueue(mainEventQueue[worker_id]);
         } else {
             while (true) {
                 uint32_t q = nextQueue++;
-                if (q >= numQueues) {
+                if (q >= numMainEventQueues) {
                     break;
                 }
                 phaseEvents[q] = serviceQueue(mainEventQueue[q]);
@@ -236,7 +233,7 @@ SimulatorThreads::finishPhase() noexcept
     BaseGlobalEvent *global_event = first->globalEvent();
     panic_if(!global_event, "Queue 0 stopped at non-global event '%s' (%s)",
              first->name().c_str(), first->description());
-    for (uint32_t i = 1; i < numQueues; ++i) {
+    for (uint32_t i = 1; i < numMainEventQueues; ++i) {
         Event *ev = phaseEvents[i];
         panic_if(!ev || ev->globalEvent() != global_event,
                  "Queue %u stopped at '%s' (%s) instead of global event "
@@ -265,9 +262,9 @@ SimulatorThreads::finishPhase() noexcept
     } else {
         // Release each queue's local BarrierEvent in reverse order so
         // slot 0 (whose BarrierEvent::~BarrierEvent deletes an
-        // AutoDelete BaseGlobalEvent) runs after slots 1..numQueues-1
+        // AutoDelete BaseGlobalEvent) runs after slots 1..numMainEventQueues-1
         // have finished accessing their BarrierEvents.
-        for (uint32_t i = numQueues; i-- > 0;) {
+        for (uint32_t i = numMainEventQueues; i-- > 0;) {
             BaseGlobalEvent::releaseBarrierEvent(phaseEvents[i]);
         }
     }
