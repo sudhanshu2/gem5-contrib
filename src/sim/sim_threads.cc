@@ -164,7 +164,9 @@ SimulatorThreads::finishPhase() noexcept
 {
     // Reset the dynamic-dispatch queue counter for the next phase
     // before phaseBarrier releases the worker threads.
-    nextQueue = 1;
+    if (numThreads != numMainEventQueues) {
+        nextQueue = 1;
+    }
 
     // schedule sim quantum event only if needed
     scheduleSimQuantumEvent = false;

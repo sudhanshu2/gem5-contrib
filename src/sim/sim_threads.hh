@@ -141,12 +141,12 @@ class SimulatorThreads
     GEM5_NO_INLINE void runMainDynamic();
 
     std::atomic<bool> terminate;
-    bool phaseExit;
+    alignas(64) bool phaseExit;
 
     // Number of threads may be different from numSimThreads
     uint32_t numThreads;
 
-    std::atomic<uint32_t> nextQueue;
+    alignas(64) std::atomic<uint32_t> nextQueue;
 
     std::vector<std::thread> threads;
 
@@ -161,7 +161,7 @@ class SimulatorThreads
     std::vector<CacheAlignedData<Event *>> phaseEvents;
 
     // Queues schedule their own sim quantum if this flag is set
-    bool scheduleSimQuantumEvent = false;
+    alignas(64) bool scheduleSimQuantumEvent = false;
 
     // Global event whose barriers are used for sim quantum
     GlobalFastSyncEvent *simQuantumEvent = nullptr;
