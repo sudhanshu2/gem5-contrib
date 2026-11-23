@@ -181,6 +181,14 @@ SimulatorThreads::finishPhase() noexcept
         return;
     }
 
+#ifdef NDEBUG
+    if (first == simQuantumBarriers[0]) {
+        nextSimQuantum = first->when() + simQuantum;
+        scheduleSimQuantumEvent = true;
+        return;
+    }
+#endif
+
     // Global events are scheduled across all queues under
     // BaseGlobalEvent::globalQMutex, so every queue must have stopped
     // at its local BarrierEvent for the exact same BaseGlobalEvent.
