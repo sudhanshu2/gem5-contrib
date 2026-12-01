@@ -225,9 +225,8 @@ EventQueue::remove(Event *event)
 }
 
 Event *
-EventQueue::serviceOne()
+EventQueue::unsafeServiceOne()
 {
-    std::lock_guard<EventQueue> lock(*this);
     // there should always be at least one event if this method is called
     gem5_assert(!empty(),
                 "%s: serviceOne() called with an empty queue at position %llu",
@@ -283,6 +282,13 @@ EventQueue::serviceOne()
     event->release();
 
     return NULL;
+}
+
+Event *
+EventQueue::serviceOne()
+{
+    std::lock_guard<EventQueue> lock(*this);
+    return unsafeServiceOne();
 }
 
 void
