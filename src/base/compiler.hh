@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2012,2017-2018 ARM Limited
+ * Copyright (c) 2026 Google LLC
  * All rights reserved
  *
  * The license below extends only to copyright in the software and shall
@@ -202,5 +203,26 @@
 // existing code.
 #define GEM5_NO_DISCARD [[nodiscard]]
 #define GEM5_VAR_USED [[maybe_unused]]
+
+namespace gem5
+{
+
+/**
+ * Hint to the processor that the caller is in a spin-wait loop.
+ */
+inline void
+cpuRelax()
+{
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__)
+    asm volatile("yield" ::: "memory");
+#else
+    // No pause hint on this architecture: callers fall back to a plain
+    // busy loop until their spin budget expires.
+#endif
+}
+
+} // namespace gem5
 
 #endif // __BASE_COMPILER_HH__
