@@ -35,6 +35,7 @@
 #include <thread>
 #include <vector>
 
+#include "base/compiler.hh"
 #include "sim/eventq.hh"
 
 namespace gem5
@@ -62,11 +63,11 @@ class SimulatorThreads
     SimulatorThreads(const SimulatorThreads &) = delete;
     SimulatorThreads &operator=(SimulatorThreads &) = delete;
 
-    SimulatorThreads();
-    ~SimulatorThreads();
+    GEM5_NO_INLINE SimulatorThreads();
+    GEM5_NO_INLINE ~SimulatorThreads();
 
-    Event *runUntilLocalExit();
-    void terminateThreads();
+    GEM5_NO_INLINE Event *runUntilLocalExit();
+    GEM5_NO_INLINE void terminateThreads();
 
   protected:
     struct FinishPhase
@@ -79,10 +80,10 @@ class SimulatorThreads
         }
     };
 
-    uint32_t selectNumThreads();
-    void runPhases(uint32_t worker_id);
-    void finishPhase() noexcept;
-    void thread_main(uint32_t worker_id);
+    GEM5_NO_INLINE uint32_t selectNumThreads();
+    GEM5_NO_INLINE void runPhases(uint32_t worker_id);
+    GEM5_NO_INLINE void finishPhase() noexcept;
+    GEM5_NO_INLINE void thread_main(uint32_t worker_id);
 
     std::atomic<bool> terminate;
     uint32_t numThreads;
