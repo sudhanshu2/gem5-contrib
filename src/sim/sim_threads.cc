@@ -48,7 +48,8 @@ SimulatorThreads::SimulatorThreads()
       phaseExitEvent(nullptr),
       phaseExit(false),
       barrier(numThreads),
-      phaseBarrier(numThreads, FinishPhase{this})
+      phaseBarrier(numThreads, FinishPhase{this}),
+      quantumBarrier(numThreads)
 {
     threads.reserve(numThreads - 1);
     simQuantumEvent =
@@ -209,7 +210,12 @@ SimulatorThreads::runPhases(uint32_t worker_id)
             } while (eventq_idx < numMainEventQueues);
             base_queues += numMainEventQueues;
         }
-        phaseBarrier.arrive_and_wait();
+        if (phaseEvents[worker_id].data ==
+            simQuantumEvent->getBarrierEvent(worker_id)) {
+            quantumBarrier.wait(worker_id);
+        } else {
+            phaseBarrier.arrive_and_wait();
+        }
     } while (!phaseExit);
 }
 
@@ -221,12 +227,6 @@ SimulatorThreads::runPhases(uint32_t worker_id)
 void
 SimulatorThreads::finishPhase() noexcept
 {
-#ifdef NDEBUG
-    if (phaseEvents[0].data == simQuantumEvent->getBarrierEvent(0)) {
-        return;
-    }
-#endif
-
     // doSimLoop() only returns nullptr when mainEventQueue[0] exits
     // early due to an async_exception (e.g., a Python exception).
     // Signal all workers to exit runPhases() and return nullptr to
