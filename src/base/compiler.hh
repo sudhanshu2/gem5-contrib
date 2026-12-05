@@ -68,6 +68,7 @@
 
 // Force an alignment for a variable.
 #define GEM5_ALIGNED(alignment) [[gnu::aligned(alignment)]]
+#define GEM5_CACHE_ALIGN alignas(64)
 
 // Marker for what should be an unreachable point in the code.
 #define GEM5_UNREACHABLE __builtin_unreachable()
@@ -206,6 +207,14 @@
 
 namespace gem5
 {
+
+/**
+ * Wrapper for cache aligned data, used primarily in lists.
+ */
+template <typename T> struct GEM5_CACHE_ALIGN CacheAlignedData
+{
+    T data;
+};
 
 /**
  * Hint to the processor that the caller is in a spin-wait loop.
