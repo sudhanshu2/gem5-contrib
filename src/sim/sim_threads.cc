@@ -43,7 +43,7 @@ namespace gem5
 SimulatorThreads::SimulatorThreads()
     : terminate(false),
       numThreads(selectNumThreads()),
-      nextQueue(numThreads),
+      nextQueue(0),
       phaseEvents(numMainEventQueues, nullptr),
       phaseExitEvent(nullptr),
       phaseExit(false),
@@ -98,7 +98,7 @@ SimulatorThreads::runUntilLocalExit()
         }
     }
 
-    nextQueue.store(numThreads, std::memory_order_relaxed);
+    nextQueue.store(0, std::memory_order_relaxed);
     phaseExitEvent = nullptr;
     phaseExit = false;
 
@@ -181,6 +181,12 @@ SimulatorThreads::selectNumThreads()
 void
 SimulatorThreads::runPhases(uint32_t worker_id)
 {
+    // We use the fact that unsigned values wrap around to 0 after overflow
+    // to assign nextQueue without ever requiring a synchronization mechanism.
+    // Essentially, nextQueue keeps increasing and base_queues tracks number
+    // of phases of execution we have seen. Subtracting base_queues from
+    // nextQueue essentially results in a 0 value for all practical purposes.
+    uint32_t base_queues = 0;
     do {
         // Static 1:1 thread-to-queue mapping when numThreads ==
         // numMainEventQueues. This is required for KVM CPUs (which bind vCPU
@@ -195,8 +201,13 @@ SimulatorThreads::runPhases(uint32_t worker_id)
             uint32_t eventq_idx = worker_id;
             do {
                 serviceEventQueue(eventq_idx);
-                eventq_idx = nextQueue.fetch_add(1, std::memory_order_relaxed);
+                uint32_t queue_diff =
+                    nextQueue.fetch_add(1, std::memory_order_relaxed) -
+                    base_queues;
+                assert(queue_diff < numMainEventQueues);
+                eventq_idx = numThreads + queue_diff;
             } while (eventq_idx < numMainEventQueues);
+            base_queues += numMainEventQueues;
         }
         phaseBarrier.arrive_and_wait();
     } while (!phaseExit);
@@ -210,10 +221,6 @@ SimulatorThreads::runPhases(uint32_t worker_id)
 void
 SimulatorThreads::finishPhase() noexcept
 {
-    // Reset the dynamic-dispatch queue counter for the next phase
-    // before phaseBarrier releases the worker threads.
-    nextQueue.store(numThreads, std::memory_order_relaxed);
-
 #ifdef NDEBUG
     if (phaseEvents[0] == simQuantumEvent->getBarrierEvent(0)) {
         return;
