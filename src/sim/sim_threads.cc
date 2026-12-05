@@ -43,7 +43,7 @@ namespace gem5
 SimulatorThreads::SimulatorThreads()
     : terminate(false),
       numThreads(selectNumThreads()),
-      nextQueue(0),
+      nextQueue(numThreads),
       phaseEvents(numMainEventQueues, nullptr),
       phaseExitEvent(nullptr),
       phaseExit(false),
@@ -79,7 +79,7 @@ SimulatorThreads::runUntilLocalExit()
         }
     }
 
-    nextQueue = 0;
+    nextQueue.store(numThreads, std::memory_order_relaxed);
     phaseExitEvent = nullptr;
     phaseExit = false;
 
@@ -166,13 +166,14 @@ SimulatorThreads::runPhases(uint32_t worker_id)
         if (numThreads == numMainEventQueues) {
             phaseEvents[worker_id] = doSimLoop(mainEventQueue[worker_id]);
         } else {
-            while (true) {
-                uint32_t q = nextQueue++;
-                if (q >= numMainEventQueues) {
-                    break;
-                }
-                phaseEvents[q] = doSimLoop(mainEventQueue[q]);
-            }
+            // Each thread should service at least one event queue, and so we
+            // dynamically assign only event queues > number of worker threads
+            uint32_t eventq_idx = worker_id;
+            do {
+                phaseEvents[eventq_idx] =
+                    doSimLoop(mainEventQueue[eventq_idx]);
+                eventq_idx = nextQueue.fetch_add(1, std::memory_order_relaxed);
+            } while (eventq_idx < numMainEventQueues);
         }
         phaseBarrier.arrive_and_wait();
     } while (!phaseExit);
@@ -188,7 +189,7 @@ SimulatorThreads::finishPhase() noexcept
 {
     // Reset the dynamic-dispatch queue counter for the next phase
     // before phaseBarrier releases the worker threads.
-    nextQueue = 0;
+    nextQueue.store(numThreads, std::memory_order_relaxed);
 
     // doSimLoop() only returns nullptr when mainEventQueue[0] exits
     // early due to an async_exception (e.g., a Python exception).
