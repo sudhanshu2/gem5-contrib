@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "base/compiler.hh"
+#include "base/fast_barrier.hh"
 #include "sim/eventq.hh"
 #include "sim/global_event.hh"
 
@@ -98,7 +99,7 @@ class SimulatorThreads
     bool phaseExit;
     std::vector<std::thread> threads;
     std::barrier<> barrier;
-    std::barrier<FinishPhase> phaseBarrier;
+    FastBarrier<FinishPhase> phaseBarrier;
     std::unique_ptr<GlobalFastSyncEvent> simQuantumEvent;
 };
 
