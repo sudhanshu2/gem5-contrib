@@ -92,7 +92,7 @@ class SimulatorThreads
     std::atomic<bool> terminate;
     uint32_t numThreads;
     std::atomic<uint32_t> nextQueue;
-    std::vector<Event *> phaseEvents;
+    std::vector<CacheAlignedData<Event *>> phaseEvents;
     Event *phaseExitEvent;
     bool phaseExit;
     std::vector<std::thread> threads;
