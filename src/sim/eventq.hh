@@ -36,6 +36,7 @@
 #define __SIM_EVENTQ_HH__
 
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <climits>
 #include <functional>
@@ -608,7 +609,7 @@ class EventQueue
     std::string objName;
     Event *head;
     Tick _curTick;
-    Tick _nextSimQuantum;
+    std::atomic<Tick> _nextSimQuantum;
 
     //! Mutex to protect async queue.
     FairUncontendedMutex async_queue_mutex;
@@ -742,7 +743,21 @@ class EventQueue
     void name(const std::string &st) { objName = st; }
     /** @}*/ //end of api_eventq group
 
-    void setNextSimQuantum(Tick when) { _nextSimQuantum = when; }
+    void
+    setNextSimQuantum(Tick when)
+    {
+        _nextSimQuantum.store(when, std::memory_order_relaxed);
+    }
+
+    /**
+     * Tick of the next global synchronization point. Async events should not be
+     * scheduled before it.
+     */
+    Tick
+    nextSimQuantum() const
+    {
+        return _nextSimQuantum.load(std::memory_order_relaxed);
+    }
 
     /**
      * Schedule the given event on this queue. Safe to call from any thread.
