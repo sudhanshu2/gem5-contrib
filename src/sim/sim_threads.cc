@@ -41,19 +41,19 @@ namespace gem5
 {
 
 SimulatorThreads::SimulatorThreads()
-    : terminate(false),
-      numThreads(selectNumThreads()),
-      nextQueue(0),
-      phaseEvents(numMainEventQueues, {nullptr}),
-      phaseExitEvent(nullptr),
+    : numThreads(selectNumThreads()),
       phaseExit(false),
-      barrier(numThreads),
+      phaseEvents(numMainEventQueues, {nullptr}),
+      simQuantumEvent(
+          std::make_unique<GlobalFastSyncEvent>(EventBase::Minimum_Pri, 0)),
+      nextQueue(0),
       phaseBarrier(numThreads, FinishPhase{this}),
-      quantumBarrier(numThreads)
+      quantumBarrier(numThreads),
+      terminate(false),
+      phaseExitEvent(nullptr),
+      barrier(numThreads)
 {
     threads.reserve(numThreads - 1);
-    simQuantumEvent =
-        std::make_unique<GlobalFastSyncEvent>(EventBase::Minimum_Pri, 0);
 }
 
 SimulatorThreads::~SimulatorThreads()
