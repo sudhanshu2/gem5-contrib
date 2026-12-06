@@ -90,17 +90,17 @@ class SimulatorThreads
     GEM5_NO_INLINE void serviceEventQueue(uint32_t eventq_idx);
     GEM5_NO_INLINE void descheduleSimQuantum();
 
-    std::atomic<bool> terminate;
-    uint32_t numThreads;
-    std::atomic<uint32_t> nextQueue;
-    std::vector<CacheAlignedData<Event *>> phaseEvents;
-    Event *phaseExitEvent;
+    GEM5_CACHE_ALIGN uint32_t numThreads;
     bool phaseExit;
-    std::vector<std::thread> threads;
-    std::barrier<> barrier;
+    std::vector<CacheAlignedData<Event *>> phaseEvents;
+    std::unique_ptr<GlobalFastSyncEvent> simQuantumEvent;
+    GEM5_CACHE_ALIGN std::atomic<uint32_t> nextQueue;
     std::barrier<FinishPhase> phaseBarrier;
     FastBarrier quantumBarrier;
-    std::unique_ptr<GlobalFastSyncEvent> simQuantumEvent;
+    std::atomic<bool> terminate;
+    Event *phaseExitEvent;
+    std::vector<std::thread> threads;
+    std::barrier<> barrier;
 };
 
 } // namespace gem5
