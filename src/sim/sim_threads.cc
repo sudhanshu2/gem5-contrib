@@ -44,7 +44,7 @@ SimulatorThreads::SimulatorThreads()
     : terminate(false),
       numThreads(selectNumThreads()),
       nextQueue(0),
-      phaseEvents(numMainEventQueues, nullptr),
+      phaseEvents(numMainEventQueues, {nullptr}),
       phaseExitEvent(nullptr),
       phaseExit(false),
       barrier(numThreads),
@@ -86,7 +86,7 @@ SimulatorThreads::runUntilLocalExit()
     }
 
     for (uint32_t i = 0; i < numMainEventQueues; i++) {
-        phaseEvents[i] = nullptr;
+        phaseEvents[i].data = nullptr;
     }
 
     // Start subordinate threads if needed.
@@ -222,7 +222,7 @@ void
 SimulatorThreads::finishPhase() noexcept
 {
 #ifdef NDEBUG
-    if (phaseEvents[0] == simQuantumEvent->getBarrierEvent(0)) {
+    if (phaseEvents[0].data == simQuantumEvent->getBarrierEvent(0)) {
         return;
     }
 #endif
@@ -231,7 +231,7 @@ SimulatorThreads::finishPhase() noexcept
     // early due to an async_exception (e.g., a Python exception).
     // Signal all workers to exit runPhases() and return nullptr to
     // simulate().
-    Event *first = phaseEvents[0];
+    Event *first = phaseEvents[0].data;
     if (!first) {
         phaseExitEvent = nullptr;
         phaseExit = true;
@@ -245,7 +245,7 @@ SimulatorThreads::finishPhase() noexcept
     panic_if(!global_event, "Queue 0 stopped at non-global event '%s' (%s)",
              first->name().c_str(), first->description());
     for (uint32_t i = 1; i < numMainEventQueues; ++i) {
-        Event *ev = phaseEvents[i];
+        Event *ev = phaseEvents[i].data;
         panic_if(!ev || ev->globalEvent() != global_event,
                  "Queue %u stopped at '%s' (%s) instead of global event "
                  "'%s'",
@@ -276,7 +276,7 @@ SimulatorThreads::finishPhase() noexcept
         // AutoDelete BaseGlobalEvent) runs after slots 1..numMainEventQueues-1
         // have finished accessing their BarrierEvents.
         for (uint32_t i = numMainEventQueues; i-- > 0;) {
-            BaseGlobalEvent::releaseBarrierEvent(phaseEvents[i]);
+            BaseGlobalEvent::releaseBarrierEvent(phaseEvents[i].data);
         }
     }
 }
@@ -311,13 +311,13 @@ SimulatorThreads::serviceEventQueue(uint32_t eventq_idx)
     Event *simQuantumBarrier = simQuantumEvent->getBarrierEvent(eventq_idx);
     EventQueue *eventq = mainEventQueue[eventq_idx];
 
-    if (phaseEvents[eventq_idx] == simQuantumBarrier) {
+    if (phaseEvents[eventq_idx].data == simQuantumBarrier) {
         eventq->setNextSimQuantum(eventq->getCurTick() + simQuantum);
     }
 
-    phaseEvents[eventq_idx] = doSimLoop(eventq);
+    phaseEvents[eventq_idx].data = doSimLoop(eventq);
 
-    if (phaseEvents[eventq_idx] == simQuantumBarrier) {
+    if (phaseEvents[eventq_idx].data == simQuantumBarrier) {
         std::lock_guard<EventQueue> lock(*eventq);
         curEventQueue(eventq);
         eventq->schedule(simQuantumBarrier, eventq->getCurTick() + simQuantum);
