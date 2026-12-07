@@ -69,6 +69,15 @@ class NoncoherentXBar : public BaseXBar
 {
 
   protected:
+    /**
+     * Sender state recording the port a response must be routed to
+     */
+    struct RouteTo : public Packet::SenderState
+    {
+        const PortID portId;
+
+        explicit RouteTo(PortID port_id) : portId(port_id) {}
+    };
 
     /**
      * Declare the layers of this crossbar, one vector for requests
