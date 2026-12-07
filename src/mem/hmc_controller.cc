@@ -82,12 +82,21 @@ bool HMCController::recvTimingReq(PacketPtr pkt, PortID cpu_side_port_id)
     const bool expect_response = pkt->needsResponse() &&
         !pkt->cacheResponding();
 
+    // remember where to route the response to
+    if (expect_response) {
+        pkt->pushSenderState(new RouteTo(cpu_side_port_id));
+    }
+
     // since it is a normal request, attempt to send the packet
     bool success = memSidePorts[mem_side_port_id]->sendTimingReq(pkt);
 
     if (!success)  {
         DPRINTF(HMCController, "recvTimingReq: src %s %s 0x%x RETRY\n",
                 src_port->name(), pkt->cmdString(), pkt->getAddr());
+
+        if (expect_response) {
+            delete pkt->popSenderState();
+        }
 
         // restore the header delay as it is additive
         pkt->headerDelay = old_header_delay;
@@ -97,12 +106,6 @@ bool HMCController::recvTimingReq(PacketPtr pkt, PortID cpu_side_port_id)
                                                 clockEdge(Cycles(1)));
 
         return false;
-    }
-
-    // remember where to route the response to
-    if (expect_response) {
-        assert(routeTo.find(pkt->req) == routeTo.end());
-        routeTo[pkt->req] = cpu_side_port_id;
     }
 
     reqLayers[mem_side_port_id]->succeededTiming(packetFinishTime);

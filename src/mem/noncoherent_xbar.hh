@@ -78,6 +78,17 @@ class NoncoherentXBar : public BaseXBar
     std::vector<RespLayer*> respLayers;
 
     /**
+     * Sender state recording the port a response must be routed to. This is
+     * stored per packet.
+     */
+    struct RouteTo : public Packet::SenderState
+    {
+        const PortID portId;
+
+        explicit RouteTo(PortID port_id) : portId(port_id) {}
+    };
+
+    /**
      * Declaration of the non-coherent crossbar CPU-side port type, one
      * will be instantiated for each of the memory-side ports connecting to
      * the crossbar.
