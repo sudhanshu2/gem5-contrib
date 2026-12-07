@@ -45,6 +45,7 @@
 
 #include "mem/noncoherent_xbar.hh"
 
+#include "base/cast.hh"
 #include "base/logging.hh"
 #include "base/trace.hh"
 #include "debug/NoncoherentXBar.hh"
@@ -143,12 +144,20 @@ NoncoherentXBar::recvTimingReq(PacketPtr pkt, PortID cpu_side_port_id)
     const bool expect_response = pkt->needsResponse() &&
         !pkt->cacheResponding();
 
+    if (expect_response) {
+        pkt->pushSenderState(new RouteTo(cpu_side_port_id));
+    }
+
     // since it is a normal request, attempt to send the packet
     bool success = memSidePorts[mem_side_port_id]->sendTimingReq(pkt);
 
     if (!success)  {
         DPRINTF(NoncoherentXBar, "recvTimingReq: src %s %s 0x%x RETRY\n",
                 src_port->name(), pkt->cmdString(), pkt->getAddr());
+
+        if (expect_response) {
+            delete pkt->popSenderState();
+        }
 
         // restore the header delay as it is additive
         pkt->headerDelay = old_header_delay;
@@ -158,12 +167,6 @@ NoncoherentXBar::recvTimingReq(PacketPtr pkt, PortID cpu_side_port_id)
                                                 clockEdge(Cycles(1)));
 
         return false;
-    }
-
-    // remember where to route the response to
-    if (expect_response) {
-        assert(routeTo.find(pkt->req) == routeTo.end());
-        routeTo[pkt->req] = cpu_side_port_id;
     }
 
     reqLayers[mem_side_port_id]->succeededTiming(packetFinishTime);
@@ -183,9 +186,9 @@ NoncoherentXBar::recvTimingResp(PacketPtr pkt, PortID mem_side_port_id)
     RequestPort *src_port = memSidePorts[mem_side_port_id];
 
     // determine the destination
-    const auto route_lookup = routeTo.find(pkt->req);
-    assert(route_lookup != routeTo.end());
-    const PortID cpu_side_port_id = route_lookup->second;
+    auto *route = safe_cast<RouteTo *>(pkt->senderState);
+    assert(route != nullptr);
+    const PortID cpu_side_port_id = route->portId;
     assert(cpu_side_port_id != InvalidPortID);
     assert(cpu_side_port_id < respLayers.size());
 
@@ -199,6 +202,8 @@ NoncoherentXBar::recvTimingResp(PacketPtr pkt, PortID mem_side_port_id)
 
     DPRINTF(NoncoherentXBar, "recvTimingResp: src %s %s 0x%x\n",
             src_port->name(), pkt->cmdString(), pkt->getAddr());
+
+    delete pkt->popSenderState();
 
     // store size and command as they might be modified when
     // forwarding the packet
@@ -220,9 +225,6 @@ NoncoherentXBar::recvTimingResp(PacketPtr pkt, PortID mem_side_port_id)
     pkt->headerDelay = 0;
     cpuSidePorts[cpu_side_port_id]->schedTimingResp(pkt,
                                         curTick() + latency);
-
-    // remove the request from the routing table
-    routeTo.erase(route_lookup);
 
     respLayers[cpu_side_port_id]->succeededTiming(packetFinishTime);
 

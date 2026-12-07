@@ -318,14 +318,6 @@ class BaseXBar : public ClockedObject
 
     AddrRangeMap<PortID> portMap;
 
-    /**
-     * Remember where request packets came from so that we can route
-     * responses to the appropriate port. This relies on the fact that
-     * the underlying Request pointer inside the Packet stays
-     * constant.
-     */
-    std::unordered_map<RequestPtr, PortID> routeTo;
-
     /** all contigous ranges seen by this crossbar */
     AddrRangeList xbarRanges;
 
