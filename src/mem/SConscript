@@ -111,6 +111,10 @@ GTest('backdoor_manager.test', 'backdoor_manager.test.cc',
       'backdoor_manager.cc', with_tag('gem5_trace'))
 GTest('translation_gen.test', 'translation_gen.test.cc')
 GTest('request.test', 'request.test.cc')
+GTest('noncoherent_xbar.test', 'noncoherent_xbar.test.cc', '../base/date.cc',
+      with_tag('gem5 lib') & without_tag('main'), skip_lib=True)
+GTest('hmc_controller.test', 'hmc_controller.test.cc', '../base/date.cc',
+      with_tag('gem5 lib') & without_tag('main'), skip_lib=True)
 
 Source('translating_port_proxy.cc')
 Source('se_translating_port_proxy.cc')
