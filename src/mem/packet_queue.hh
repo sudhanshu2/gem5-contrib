@@ -49,8 +49,10 @@
  * for the flow control of the port.
  */
 
+#include <atomic>
 #include <list>
 
+#include "base/async_queue.hh"
 #include "mem/port.hh"
 #include "sim/drain.hh"
 #include "sim/eventq.hh"
@@ -85,10 +87,13 @@ class PacketQueue : public Drainable
     EventManager& em;
 
     /** Used to schedule sending of deferred packets. */
-    void processSendEvent();
+    void processSendEvent(Tick when);
 
-    /** Event used to call processSendEvent. */
-    EventFunctionWrapper sendEvent;
+    /** Add packet to transmitList, return the tick at which it was inserted */
+    Tick addPacketToTransmitList(DeferredPacket defPkt);
+
+    /** Move packets from pendingPackets to transmitList */
+    void drainPendingPackets();
 
      /*
       * Optionally disable the sanity check
@@ -104,13 +109,25 @@ class PacketQueue : public Drainable
      */
     bool forceOrder;
 
+    /** Number of packets being processed */
+    const std::string sendEventName;
+
+    /** Number of packets in pendingPackets */
+    alignas(64) std::atomic<uint32_t> numPendingPackets;
+
+    /** Earliest an event is scheduled to be executed */
+    std::atomic<Tick> earliestEvent;
+
+    /** Keep track of pending packets */
+    AsyncQueue<DeferredPacket> pendingPackets;
+
   protected:
 
     /** Label to use for print request packets label stack. */
     const std::string label;
 
     /** Remember whether we're awaiting a retry. */
-    bool waitingOnRetry;
+    std::atomic<bool> waitingOnRetry;
 
     /** Check whether we have a packet ready to go on the transmit list. */
     bool deferredPacketReady() const
@@ -164,7 +181,12 @@ class PacketQueue : public Drainable
     /**
      * Get the size of the queue.
      */
-    size_t size() const { return transmitList.size(); }
+    size_t
+    size() const
+    {
+        return transmitList.size() +
+               numPendingPackets.load(std::memory_order_relaxed);
+    }
 
     /**
      * Get the next packet ready time.
@@ -180,7 +202,7 @@ class PacketQueue : public Drainable
      * @param blk_size Block size in bytes.
      * @return Whether a corresponding packet is found.
      */
-    bool checkConflict(const PacketPtr pkt, const int blk_size) const;
+    bool checkConflict(const PacketPtr pkt, const int blk_size);
 
     /** Check the list of buffered packets against the supplied
      * functional request. */

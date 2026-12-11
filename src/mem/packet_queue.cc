@@ -47,14 +47,17 @@
 namespace gem5
 {
 
-PacketQueue::PacketQueue(EventManager& _em, const std::string& _label,
-                         const std::string& _sendEventName,
-                         bool force_order,
+PacketQueue::PacketQueue(EventManager &_em, const std::string &_label,
+                         const std::string &_sendEventName, bool force_order,
                          bool disable_sanity_check)
-    : em(_em), sendEvent([this]{ processSendEvent(); }, _sendEventName),
+    : em(_em),
       _disableSanityCheck(disable_sanity_check),
       forceOrder(force_order),
-      label(_label), waitingOnRetry(false)
+      sendEventName(_sendEventName),
+      numPendingPackets(0),
+      earliestEvent(MaxTick),
+      label(_label),
+      waitingOnRetry(false)
 {
 }
 
@@ -65,15 +68,19 @@ PacketQueue::~PacketQueue()
 void
 PacketQueue::retry()
 {
+    EventQueue::ScopedMigration migrate(em.eventQueue(), inParallelMode);
     DPRINTF(PacketQueue, "Queue %s received retry\n", name());
-    assert(waitingOnRetry);
-    waitingOnRetry = false;
+    assert(waitingOnRetry.load(std::memory_order_relaxed));
+    waitingOnRetry.store(false, std::memory_order_relaxed);
     sendDeferredPacket();
 }
 
 bool
-PacketQueue::checkConflict(const PacketPtr pkt, const int blk_size) const
+PacketQueue::checkConflict(const PacketPtr pkt, const int blk_size)
 {
+    EventQueue::ScopedMigration migrate(em.eventQueue(), inParallelMode);
+    drainPendingPackets();
+
     // caller is responsible for ensuring that all packets have the
     // same alignment
     for (const auto& p : transmitList) {
@@ -86,6 +93,9 @@ PacketQueue::checkConflict(const PacketPtr pkt, const int blk_size) const
 bool
 PacketQueue::trySatisfyFunctional(PacketPtr pkt)
 {
+    EventQueue::ScopedMigration migrate(em.eventQueue(), inParallelMode);
+    drainPendingPackets();
+
     pkt->pushLabel(label);
 
     auto i = transmitList.begin();
@@ -116,70 +126,46 @@ PacketQueue::schedSendTiming(PacketPtr pkt, Tick when)
     // express snoops should never be queued
     assert(!pkt->isExpressSnoop());
 
-    // add a very basic sanity check on the port to ensure the
-    // invisible buffer is not growing beyond reasonable limits
-    if (!_disableSanityCheck && transmitList.size() > 1024) {
-        panic("Packet queue %s has grown beyond 1024 packets\n",
-              name());
+    if (forceOrder) {
+        EventQueue::ScopedMigration migrate(em.eventQueue(), inParallelMode);
+        when = addPacketToTransmitList(DeferredPacket(when, pkt));
+        schedSendEvent(when);
+        return;
+    } else if (em.eventQueue() == curEventQueue()) {
+        addPacketToTransmitList(DeferredPacket(when, pkt));
+    } else {
+        numPendingPackets.fetch_add(1, std::memory_order_relaxed);
+        pendingPackets.push(DeferredPacket(when, pkt));
+        std::atomic_thread_fence(std::memory_order_seq_cst);
     }
 
-    // we should either have an outstanding retry, or a send event
-    // scheduled, but there is an unfortunate corner case where the
-    // x86 page-table walker and timing CPU send out a new request as
-    // part of the receiving of a response (called by
-    // PacketQueue::sendDeferredPacket), in which we end up calling
-    // ourselves again before we had a chance to update waitingOnRetry
-    // assert(waitingOnRetry || sendEvent.scheduled());
-
-    // this belongs in the middle somewhere, so search from the end to
-    // order by tick; however, if forceOrder is set, also make sure
-    // not to re-order in front of some existing packet with the same
-    // address
-    auto it = transmitList.end();
-    while (it != transmitList.begin()) {
-        --it;
-        if ((forceOrder && it->pkt->matchAddr(pkt)) || it->tick <= when) {
-            // emplace inserts the element before the position pointed to by
-            // the iterator, so advance it one step
-            transmitList.emplace(++it, when, pkt);
-            return;
-        }
-    }
-    // either the packet list is empty or this has to be inserted
-    // before every other packet
-    transmitList.emplace_front(when, pkt);
     schedSendEvent(when);
 }
 
 void
 PacketQueue::schedSendEvent(Tick when)
 {
-    // if we are waiting on a retry just hold off
-    if (waitingOnRetry) {
-        DPRINTF(PacketQueue, "Not scheduling send as waiting for retry\n");
-        assert(!sendEvent.scheduled());
-        return;
-    }
-
     if (when != MaxTick) {
         // we cannot go back in time, and to be consistent we stick to
         // one tick in the future
         when = std::max(when, curTick() + 1);
         // @todo Revisit the +1
 
-        if (!sendEvent.scheduled()) {
-            em.schedule(&sendEvent, when);
-        } else if (when < sendEvent.when()) {
-            // if the new time is earlier than when the event
-            // currently is scheduled, move it forward
-            em.reschedule(&sendEvent, when);
+        Tick curr_tick = earliestEvent.load(std::memory_order_relaxed);
+        while (when < curr_tick) {
+            if (earliestEvent.compare_exchange_weak(
+                    curr_tick, when, std::memory_order_relaxed)) {
+                em.schedule(new EventFunctionWrapper(
+                                [this, when] { processSendEvent(when); },
+                                sendEventName, true),
+                            when);
+                return;
+            }
         }
     } else {
         // we get a MaxTick when there is no more to send, so if we're
         // draining, we may be done at this point
-        if (drainState() == DrainState::Draining &&
-            transmitList.empty() && !sendEvent.scheduled()) {
-
+        if (drainState() == DrainState::Draining && size() == 0) {
             DPRINTF(Drain, "PacketQueue done draining,"
                     "processing drain event\n");
             signalDrainDone();
@@ -190,8 +176,15 @@ PacketQueue::schedSendEvent(Tick when)
 void
 PacketQueue::sendDeferredPacket()
 {
+    if (!forceOrder) {
+        drainPendingPackets();
+    }
+
+    if (transmitList.empty() || transmitList.front().tick > curTick()) {
+        return;
+    }
+
     // sanity checks
-    assert(!waitingOnRetry);
     assert(deferredPacketReady());
 
     DeferredPacket dp = transmitList.front();
@@ -205,11 +198,14 @@ PacketQueue::sendDeferredPacket()
 
     // use the appropriate implementation of sendTiming based on the
     // type of queue
-    waitingOnRetry = !sendTiming(dp.pkt);
+    bool success = sendTiming(dp.pkt);
+
+    // set waiting on retry
+    waitingOnRetry.store(!success, std::memory_order_relaxed);
 
     // if we succeeded and are not waiting for a retry, schedule the
     // next send
-    if (!waitingOnRetry) {
+    if (success) {
         schedSendEvent(deferredPacketReadyTime());
     } else {
         // put the packet back at the front of the list
@@ -218,16 +214,73 @@ PacketQueue::sendDeferredPacket()
 }
 
 void
-PacketQueue::processSendEvent()
+PacketQueue::processSendEvent(Tick when)
 {
-    assert(!waitingOnRetry);
+    // reset earliestEvent to the maximum possible value
+    if (!earliestEvent.compare_exchange_strong(when, MaxTick,
+                                               std::memory_order_relaxed)) {
+        return;
+    }
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+
+    if (waitingOnRetry.load(std::memory_order_relaxed)) {
+        return;
+    }
+
     sendDeferredPacket();
+}
+
+Tick
+PacketQueue::addPacketToTransmitList(DeferredPacket defPkt)
+{
+    // add a very basic sanity check on the port to ensure the
+    // invisible buffer is not growing beyond reasonable limits
+    if (!_disableSanityCheck && transmitList.size() > 1024) {
+        panic("Packet queue %s has grown beyond 1024 packets\n", name());
+    }
+
+    if (forceOrder) {
+        // this ensures that the packet for the same address is executed in the
+        // order they are received, even if the newly received packet is meant
+        // to be scheduled earlier. We schedule the packet of the same address
+        // at the last
+        for (DeferredPacketList::reverse_iterator it = transmitList.rbegin();
+             it != transmitList.rend(); it++) {
+            if (it->pkt->matchAddr(defPkt.pkt)) {
+                defPkt.tick = std::max(defPkt.tick, it->tick + 1);
+                break;
+            }
+        }
+    }
+    DeferredPacketList::iterator pkt_pos = transmitList.end();
+    while (pkt_pos != transmitList.begin() &&
+           std::prev(pkt_pos)->tick > defPkt.tick) {
+        pkt_pos--;
+    }
+    transmitList.insert(pkt_pos, defPkt);
+    return defPkt.tick;
+}
+
+void
+PacketQueue::drainPendingPackets()
+{
+    if (!forceOrder) {
+        uint32_t num_drained = 0;
+        while (!pendingPackets.empty()) {
+            addPacketToTransmitList(pendingPackets.pop());
+            num_drained++;
+        }
+        if (num_drained != 0) {
+            numPendingPackets.fetch_sub(num_drained,
+                                        std::memory_order_relaxed);
+        }
+    }
 }
 
 DrainState
 PacketQueue::drain()
 {
-    if (transmitList.empty()) {
+    if (size() == 0) {
         return DrainState::Drained;
     } else {
         DPRINTF(Drain, "PacketQueue not drained\n");
