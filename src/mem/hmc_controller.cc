@@ -21,11 +21,12 @@ void HMCController::recvRangeChange(PortID mem_side_port_id)
 {
     if (mem_side_port_id == 0)
     {
-       gotAllAddrRanges = true;
-       BaseXBar::recvRangeChange(mem_side_port_id);
+        routingTable.load(std::memory_order_acquire)->gotAllAddrRanges = true;
+        BaseXBar::recvRangeChange(mem_side_port_id);
     }
     else
-        gotAddrRanges[mem_side_port_id] = true;
+        routingTable.load(std::memory_order_acquire)
+            ->gotAddrRanges[mem_side_port_id] = true;
 }
 
 int HMCController::rotate_counter()

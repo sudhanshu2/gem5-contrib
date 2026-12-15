@@ -46,8 +46,11 @@
 #ifndef __MEM_XBAR_HH__
 #define __MEM_XBAR_HH__
 
+#include <atomic>
 #include <deque>
+#include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "base/addr_range_map.hh"
 #include "base/types.hh"
@@ -316,12 +319,27 @@ class BaseXBar : public ClockedObject
     /** the width of the xbar in bytes */
     const uint32_t width;
 
-    AddrRangeMap<PortID> portMap;
+    struct RoutingTable
+    {
+        AddrRangeMap<PortID> portMap;
 
-    /** all contigous ranges seen by this crossbar */
-    AddrRangeList xbarRanges;
+        /** all contigous ranges seen by this crossbar */
+        AddrRangeList xbarRanges;
 
-    AddrRange defaultRange;
+        AddrRange defaultRange;
+
+        /**
+         * Remember for each of the memory-side ports of the crossbar if we got
+         * an address range from the connected CPU-side ports. For convenience,
+         * also keep track of if we got ranges from all the CPU-side-port
+         * modules or not.
+         */
+        std::vector<bool> gotAddrRanges;
+        bool gotAllAddrRanges;
+    };
+
+    /** Struct that encapsulates variables for addr - port mapping */
+    std::atomic<RoutingTable *> routingTable;
 
     /**
      * Function called by the port when the crossbar is recieving a
@@ -364,15 +382,6 @@ class BaseXBar : public ClockedObject
      * @param header_delay Header delay to be added
      */
     void calcPacketTiming(PacketPtr pkt, Tick header_delay);
-
-    /**
-     * Remember for each of the memory-side ports of the crossbar if we got
-     * an address range from the connected CPU-side ports. For convenience,
-     * also keep track of if we got ranges from all the CPU-side-port modules
-     * or not.
-     */
-    std::vector<bool> gotAddrRanges;
-    bool gotAllAddrRanges;
 
     /** The memory-side ports and CPU-side ports of the crossbar */
     std::vector<QueuedResponsePort*> cpuSidePorts;
