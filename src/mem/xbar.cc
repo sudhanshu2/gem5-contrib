@@ -45,14 +45,18 @@
 
 #include "mem/xbar.hh"
 
+#include <algorithm>
+#include <atomic>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "base/logging.hh"
 #include "base/trace.hh"
 #include "debug/AddrRanges.hh"
 #include "debug/Drain.hh"
 #include "debug/XBar.hh"
+#include "sim/eventq.hh"
 
 namespace gem5
 {
@@ -64,10 +68,6 @@ BaseXBar::BaseXBar(const BaseXBarParams &p)
       responseLatency(p.response_latency),
       headerLatency(p.header_latency),
       width(p.width),
-      gotAddrRanges(p.port_default_connection_count +
-                        p.port_mem_side_ports_connection_count,
-                    false),
-      gotAllAddrRanges(false),
       defaultPortID(InvalidPortID),
       useDefaultRange(p.use_default_range),
       enableBackdoor(p.enable_backdoor),
@@ -79,6 +79,13 @@ BaseXBar::BaseXBar(const BaseXBarParams &p)
       ADD_STAT(pktSize, statistics::units::Byte::get(),
                "Cumulative packet size per connected requestor and responder")
 {
+    RoutingTable *rt = new RoutingTable();
+    rt->gotAddrRanges =
+        std::vector<bool>(p.port_default_connection_count +
+                              p.port_mem_side_ports_connection_count,
+                          false);
+    rt->gotAllAddrRanges = false;
+    routingTable.store(rt, std::memory_order_release);
 }
 
 BaseXBar::~BaseXBar()
@@ -88,6 +95,8 @@ BaseXBar::~BaseXBar()
 
     for (auto port: cpuSidePorts)
         delete port;
+
+    delete routingTable.load(std::memory_order_relaxed);
 }
 
 Port &
@@ -336,19 +345,22 @@ BaseXBar::Layer<SrcType, DstType>::recvRetry()
 PortID
 BaseXBar::findPort(AddrRange addr_range, PacketPtr pkt)
 {
+    // Acquire the current routing table
+    RoutingTable *rt = routingTable.load(std::memory_order_acquire);
+
     // we should never see any address lookups before we've got the
     // ranges of all connected CPU-side-port modules
-    assert(gotAllAddrRanges);
+    assert(rt->gotAllAddrRanges);
 
     // Check the address map interval tree
-    auto i = portMap.contains(addr_range);
-    if (i != portMap.end()) {
+    auto i = rt->portMap.contains(addr_range);
+    if (i != rt->portMap.end()) {
         return i->second;
     }
 
     // Check if this matches the default range
     if (useDefaultRange) {
-        if (addr_range.isSubset(defaultRange)) {
+        if (addr_range.isSubset(rt->defaultRange)) {
             DPRINTF(AddrRanges, "  found addr %s on default\n",
                     addr_range.to_string());
             return defaultPortID;
@@ -376,24 +388,38 @@ BaseXBar::findPort(AddrRange addr_range, PacketPtr pkt)
 void
 BaseXBar::recvRangeChange(PortID mem_side_port_id)
 {
+    // this serializes range changes to prevent overrides/change drops
+    EventQueue::ScopedMigration migrate(eventQueue(), inParallelMode);
+
     DPRINTF(AddrRanges, "Received range change from cpu_side_ports %s\n",
             memSidePorts[mem_side_port_id]->getPeer());
 
+    /** Copy routing table before deleting it after range change execution */
+    RoutingTable *newRt = new RoutingTable();
+    RoutingTable *currRt = routingTable.load(std::memory_order_acquire);
+
+    newRt->portMap = currRt->portMap;
+    newRt->xbarRanges = currRt->xbarRanges;
+    newRt->defaultRange = currRt->defaultRange;
+    newRt->gotAddrRanges = currRt->gotAddrRanges;
+    newRt->gotAllAddrRanges = currRt->gotAllAddrRanges;
+
     // remember that we got a range from this memory-side port and thus the
     // connected CPU-side-port module
-    gotAddrRanges[mem_side_port_id] = true;
+    newRt->gotAddrRanges[mem_side_port_id] = true;
 
     // update the global flag
-    if (!gotAllAddrRanges) {
+    if (!newRt->gotAllAddrRanges) {
         // take a logical AND of all the ports and see if we got
         // ranges from everyone
-        gotAllAddrRanges = true;
-        std::vector<bool>::const_iterator r = gotAddrRanges.begin();
-        while (gotAllAddrRanges &&  r != gotAddrRanges.end()) {
-            gotAllAddrRanges &= *r++;
+        newRt->gotAllAddrRanges = true;
+        std::vector<bool>::const_iterator r = newRt->gotAddrRanges.begin();
+        while (newRt->gotAllAddrRanges && r != newRt->gotAddrRanges.end()) {
+            newRt->gotAllAddrRanges &= *r++;
         }
-        if (gotAllAddrRanges)
+        if (newRt->gotAllAddrRanges) {
             DPRINTF(AddrRanges, "Got address ranges from all responders\n");
+        }
     }
 
     // note that we could get the range from the default port at any
@@ -412,17 +438,17 @@ BaseXBar::recvRangeChange(PortID mem_side_port_id)
                 fatal("Crossbar %s may only have a single default range",
                       name());
 
-            defaultRange = ranges.front();
+            newRt->defaultRange = ranges.front();
         }
     } else {
         // the ports are allowed to update their address ranges
         // dynamically, so remove any existing entries
-        if (gotAddrRanges[mem_side_port_id]) {
-            for (auto p = portMap.begin(); p != portMap.end(); ) {
+        if (newRt->gotAddrRanges[mem_side_port_id]) {
+            for (auto p = newRt->portMap.begin(); p != newRt->portMap.end();) {
                 if (p->second == mem_side_port_id)
                     // erasing invalidates the iterator, so advance it
                     // before the deletion takes place
-                    portMap.erase(p++);
+                    newRt->portMap.erase(p++);
                 else
                     p++;
             }
@@ -434,8 +460,9 @@ BaseXBar::recvRangeChange(PortID mem_side_port_id)
         for (const auto& r: ranges) {
             DPRINTF(AddrRanges, "Adding range %s for id %d\n",
                     r.to_string(), mem_side_port_id);
-            if (portMap.insert(r, mem_side_port_id) == portMap.end()) {
-                PortID conflict_id = portMap.intersects(r)->second;
+            if (newRt->portMap.insert(r, mem_side_port_id) ==
+                newRt->portMap.end()) {
+                PortID conflict_id = newRt->portMap.intersects(r)->second;
                 fatal("%s has two ports responding within range "
                       "%s:\n\t%s\n\t%s\n",
                       name(),
@@ -449,25 +476,26 @@ BaseXBar::recvRangeChange(PortID mem_side_port_id)
     // if we have received ranges from all our neighbouring CPU-side-port
     // modules, go ahead and tell our connected memory-side-port modules in
     // turn, this effectively assumes a tree structure of the system
-    if (gotAllAddrRanges) {
+    if (newRt->gotAllAddrRanges) {
         DPRINTF(AddrRanges, "Aggregating address ranges\n");
-        xbarRanges.clear();
+        newRt->xbarRanges.clear();
 
         // start out with the default range
         if (useDefaultRange) {
-            if (!gotAddrRanges[defaultPortID])
+            if (!newRt->gotAddrRanges[defaultPortID]) {
                 fatal("Crossbar %s uses default range, but none provided",
                       name());
+            }
 
-            xbarRanges.push_back(defaultRange);
+            newRt->xbarRanges.push_back(newRt->defaultRange);
             DPRINTF(AddrRanges, "-- Adding default %s\n",
-                    defaultRange.to_string());
+                    newRt->defaultRange.to_string());
         }
 
         // merge all interleaved ranges and add any range that is not
         // a subset of the default range
         std::vector<AddrRange> intlv_ranges;
-        for (const auto& r: portMap) {
+        for (const auto &r : newRt->portMap) {
             // if the range is interleaved then save it for now
             if (r.first.interleaved()) {
                 // if we already got interleaved ranges that are not
@@ -480,8 +508,8 @@ BaseXBar::recvRangeChange(PortID mem_side_port_id)
                     AddrRange merged_range(intlv_ranges);
                     // next decide if we keep the merged range or not
                     if (!(useDefaultRange &&
-                          merged_range.isSubset(defaultRange))) {
-                        xbarRanges.push_back(merged_range);
+                          merged_range.isSubset(newRt->defaultRange))) {
+                        newRt->xbarRanges.push_back(merged_range);
                         DPRINTF(AddrRanges, "-- Adding merged range %s\n",
                                 merged_range.to_string());
                     }
@@ -491,8 +519,8 @@ BaseXBar::recvRangeChange(PortID mem_side_port_id)
             } else {
                 // keep the current range if not a subset of the default
                 if (!(useDefaultRange &&
-                      r.first.isSubset(defaultRange))) {
-                    xbarRanges.push_back(r.first);
+                      r.first.isSubset(newRt->defaultRange))) {
+                    newRt->xbarRanges.push_back(r.first);
                     DPRINTF(AddrRanges, "-- Adding range %s\n",
                             r.first.to_string());
                 }
@@ -505,8 +533,9 @@ BaseXBar::recvRangeChange(PortID mem_side_port_id)
             DPRINTF(AddrRanges, "-- Merging range from %d ranges\n",
                     intlv_ranges.size());
             AddrRange merged_range(intlv_ranges);
-            if (!(useDefaultRange && merged_range.isSubset(defaultRange))) {
-                xbarRanges.push_back(merged_range);
+            if (!(useDefaultRange &&
+                  merged_range.isSubset(newRt->defaultRange))) {
+                newRt->xbarRanges.push_back(merged_range);
                 DPRINTF(AddrRanges, "-- Adding merged range %s\n",
                         merged_range.to_string());
             }
@@ -517,31 +546,47 @@ BaseXBar::recvRangeChange(PortID mem_side_port_id)
         // as there are no guarantees for when the default range is
         // update with respect to the other ones
         if (useDefaultRange) {
-            for (const auto& r: xbarRanges) {
+            for (const auto &r : newRt->xbarRanges) {
                 // see if the new range is partially
                 // overlapping the default range
-                if (r.intersects(defaultRange) &&
-                    !r.isSubset(defaultRange))
-                    fatal("Range %s intersects the "                    \
-                          "default range of %s but is not a "           \
-                          "subset\n", r.to_string(), name());
+                if (r.intersects(newRt->defaultRange) &&
+                    !r.isSubset(newRt->defaultRange)) {
+                    fatal("Range %s intersects the "
+                          "default range of %s but is not a "
+                          "subset\n",
+                          r.to_string(), name());
+                }
             }
         }
+    }
 
+    routingTable.store(newRt, std::memory_order_release);
+    if (inParallelMode) {
+        schedule(new EventFunctionWrapper([currRt] { delete currRt; },
+                                          name() + ".delete_routing", true),
+                 eventQueue()->nextSimQuantum() + 1);
+    } else {
+        delete currRt;
+    }
+
+    if (newRt->gotAllAddrRanges) {
         // tell all our neighbouring memory-side ports that our address
         // ranges have changed
-        for (const auto& port: cpuSidePorts)
+        for (const auto &port : cpuSidePorts) {
             port->sendRangeChange();
+        }
     }
 }
 
 AddrRangeList
 BaseXBar::getAddrRanges() const
 {
+    RoutingTable *rt = routingTable.load(std::memory_order_acquire);
+
     // we should never be asked without first having sent a range
     // change, and the latter is only done once we have all the ranges
     // of the connected devices
-    assert(gotAllAddrRanges);
+    assert(rt->gotAllAddrRanges);
 
     // at the moment, this never happens, as there are no cycles in
     // the range queries and no devices on the memory side of a crossbar
@@ -550,7 +595,7 @@ BaseXBar::getAddrRanges() const
 
     DPRINTF(AddrRanges, "Received address range request\n");
 
-    return xbarRanges;
+    return rt->xbarRanges;
 }
 
 void
