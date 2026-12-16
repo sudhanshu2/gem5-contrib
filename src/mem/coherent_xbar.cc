@@ -210,8 +210,7 @@ CoherentXBar::recvTimingReq(PacketPtr pkt, PortID cpu_side_port_id)
                         src_port->name(), pkt->print());
 
                 // update the layer state and schedule an idle event
-                reqLayers[mem_side_port_id]->failedTiming(src_port,
-                                                        clockEdge(Cycles(1)));
+                reqLayers[mem_side_port_id]->failedTiming(src_port);
                 return false;
             }
         }
@@ -319,8 +318,7 @@ CoherentXBar::recvTimingReq(PacketPtr pkt, PortID cpu_side_port_id)
                 src_port->name(), pkt->print());
 
         // update the layer state and schedule an idle event
-        reqLayers[mem_side_port_id]->failedTiming(src_port,
-                                                clockEdge(Cycles(1)));
+        reqLayers[mem_side_port_id]->failedTiming(src_port);
     } else {
         // express snoops currently bypass the crossbar state entirely
         if (!is_express_snoop) {
