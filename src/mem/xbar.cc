@@ -155,13 +155,19 @@ BaseXBar::calcPacketTiming(PacketPtr pkt, Tick header_delay)
 }
 
 template <typename SrcType, typename DstType>
-BaseXBar::Layer<SrcType, DstType>::Layer(DstType& _port, BaseXBar& _xbar,
-                                       const std::string& _name) :
-    statistics::Group(&_xbar, _name.c_str()),
-    port(_port), xbar(_xbar), _name(xbar.name() + "." + _name), state(IDLE),
-    waitingForPeer(NULL), releaseEvent([this]{ releaseLayer(); }, name()),
-    ADD_STAT(occupancy, statistics::units::Tick::get(), "Layer occupancy (ticks)"),
-    ADD_STAT(utilization, statistics::units::Ratio::get(), "Layer utilization")
+BaseXBar::Layer<SrcType, DstType>::Layer(DstType &_port, BaseXBar &_xbar,
+                                         const std::string &_name)
+    : statistics::Group(&_xbar, _name.c_str()),
+      port(_port),
+      xbar(_xbar),
+      _name(xbar.name() + "." + _name),
+      state(IDLE),
+      waitingForPeer(nullptr),
+      retryingPort(nullptr),
+      ADD_STAT(occupancy, statistics::units::Tick::get(),
+               "Layer occupancy (ticks)"),
+      ADD_STAT(utilization, statistics::units::Ratio::get(),
+               "Layer utilization")
 {
     occupancy
         .flags(statistics::nozero);
@@ -180,11 +186,13 @@ void BaseXBar::Layer<SrcType, DstType>::occupyLayer(Tick until)
     // transition from idle as soon as it has decided to forward the
     // packet to prevent any follow-on calls to sendTiming seeing an
     // unoccupied layer
-    assert(state == BUSY);
+    assert(state.load(std::memory_order_relaxed) == BUSY);
 
     // until should never be 0 as express snoops never occupy the layer
     assert(until != 0);
-    xbar.schedule(releaseEvent, until);
+    xbar.schedule(
+        new EventFunctionWrapper([this] { releaseLayer(); }, name(), true),
+        until);
 
     // account for the occupied ticks
     occupancy += until - curTick();
@@ -197,31 +205,29 @@ template <typename SrcType, typename DstType>
 bool
 BaseXBar::Layer<SrcType, DstType>::tryTiming(SrcType* src_port)
 {
+    std::lock_guard<std::mutex> lock(layerMutex);
+
     // if we are in the retry state, we will not see anything but the
     // retrying port (or in the case of the snoop ports the snoop
     // response port that mirrors the actual CPU-side port) as we leave
     // this state again in zero time if the peer does not immediately
     // call the layer when receiving the retry
 
-    // first we see if the layer is busy, next we check if the
-    // destination port is already engaged in a transaction waiting
-    // for a retry from the peer
-    if (state == BUSY || waitingForPeer != NULL) {
-        // the port should not be waiting already
-        assert(std::find(waitingForLayer.begin(), waitingForLayer.end(),
-                         src_port) == waitingForLayer.end());
-
-        // put the port at the end of the retry list waiting for the
-        // layer to be freed up (and in the case of a busy peer, for
-        // that transaction to go through, and then the layer to free
-        // up)
-        waitingForLayer.push_back(src_port);
-        return false;
+    // the layer is free, or reserved for this port by a retry
+    State curr_state = state.load(std::memory_order_relaxed);
+    if (curr_state == IDLE ||
+        (curr_state == RETRY &&
+         src_port == retryingPort.load(std::memory_order_relaxed))) {
+        state.store(BUSY, std::memory_order_relaxed);
+        return true;
     }
 
-    state = BUSY;
-
-    return true;
+    // put the port at the end of the retry list waiting for the
+    // layer to be freed up (and in the case of a busy peer, for
+    // that transaction to go through, and then the layer to free
+    // up)
+    waitingForLayer.push(src_port);
+    return false;
 }
 
 template <typename SrcType, typename DstType>
@@ -230,7 +236,7 @@ BaseXBar::Layer<SrcType, DstType>::succeededTiming(Tick busy_time)
 {
     // we should have gone from idle or retry to busy in the tryTiming
     // test
-    assert(state == BUSY);
+    assert(state.load(std::memory_order_relaxed) == BUSY);
 
     // occupy the layer accordingly
     occupyLayer(busy_time);
@@ -238,79 +244,75 @@ BaseXBar::Layer<SrcType, DstType>::succeededTiming(Tick busy_time)
 
 template <typename SrcType, typename DstType>
 void
-BaseXBar::Layer<SrcType, DstType>::failedTiming(SrcType* src_port,
-                                              Tick busy_time)
+BaseXBar::Layer<SrcType, DstType>::failedTiming(SrcType *src_port)
 {
     // ensure no one got in between and tried to send something to
     // this port
-    assert(waitingForPeer == NULL);
-
+    assert(state.load(std::memory_order_relaxed) != WAITING_FOR_PEER);
     // if the source port is the current retrying one or not, we have
     // failed in forwarding and should track that we are now waiting
     // for the peer to send a retry
-    waitingForPeer = src_port;
+    waitingForPeer.store(src_port, std::memory_order_relaxed);
 
     // we should have gone from idle or retry to busy in the tryTiming
     // test
-    assert(state == BUSY);
+    assert(state.load(std::memory_order_relaxed) == BUSY);
 
-    // occupy the bus accordingly
-    occupyLayer(busy_time);
+    state.store(WAITING_FOR_PEER, std::memory_order_release);
 }
 
 template <typename SrcType, typename DstType>
 void
 BaseXBar::Layer<SrcType, DstType>::releaseLayer()
 {
-    // releasing the bus means we should now be idle
-    assert(state == BUSY);
-    assert(!releaseEvent.scheduled());
+    assert(!inParallelMode || curEventQueue() == xbar.eventQueue());
 
-    // update the state
-    state = IDLE;
+    // releasing the bus means we should now be idle
+    assert(state.load(std::memory_order_relaxed) == BUSY);
+
+    std::unique_lock<std::mutex> lock(layerMutex);
 
     // bus layer is now idle, so if someone is waiting we can retry
     if (!waitingForLayer.empty()) {
-        // there is no point in sending a retry if someone is still
-        // waiting for the peer
-        if (waitingForPeer == NULL)
-            retryWaiting();
-    } else if (waitingForPeer == NULL && drainState() == DrainState::Draining) {
-        DPRINTF(Drain, "Crossbar done draining, signaling drain manager\n");
-        //If we weren't able to drain before, do it now.
-        signalDrainDone();
+        SrcType *retry_port = waitingForLayer.pop();
+        lock.unlock();
+        retryWaiting(retry_port);
+    } else {
+        state.store(IDLE, std::memory_order_relaxed);
+        lock.unlock();
+
+        if (drainState() == DrainState::Draining) {
+            DPRINTF(Drain,
+                    "Crossbar done draining, signaling drain manager\n");
+            // If we weren't able to drain before, do it now.
+            signalDrainDone();
+        }
     }
 }
 
 template <typename SrcType, typename DstType>
 void
-BaseXBar::Layer<SrcType, DstType>::retryWaiting()
+BaseXBar::Layer<SrcType, DstType>::retryWaiting(SrcType *retry_port)
 {
-    // this should never be called with no one waiting
-    assert(!waitingForLayer.empty());
-
-    // we always go to retrying from idle
-    assert(state == IDLE);
+    assert(!inParallelMode || curEventQueue() == xbar.eventQueue());
 
     // update the state
-    state = RETRY;
-
-    // set the retrying port to the front of the retry list and pop it
-    // off the list
-    SrcType* retryingPort = waitingForLayer.front();
-    waitingForLayer.pop_front();
+    {
+        std::lock_guard<std::mutex> lock(layerMutex);
+        retryingPort.store(retry_port, std::memory_order_relaxed);
+        state.store(RETRY, std::memory_order_relaxed);
+    }
 
     // tell the port to retry, which in some cases ends up calling the
     // layer again
-    sendRetry(retryingPort);
+    sendRetry(retry_port);
 
     // If the layer is still in the retry state, sendTiming wasn't
     // called in zero time (e.g. the cache does this when a writeback
     // is squashed)
-    if (state == RETRY) {
-        // update the state to busy and reset the retrying port, we
-        // have done our bit and sent the retry
-        state = BUSY;
+    std::lock_guard<std::mutex> lock(layerMutex);
+    if (state.load(std::memory_order_relaxed) == RETRY) {
+        state.store(BUSY, std::memory_order_relaxed);
 
         // occupy the crossbar layer until the next clock edge
         occupyLayer(xbar.clockEdge());
@@ -321,25 +323,14 @@ template <typename SrcType, typename DstType>
 void
 BaseXBar::Layer<SrcType, DstType>::recvRetry()
 {
-    // we should never get a retry without having failed to forward
-    // something to this port
-    assert(waitingForPeer != NULL);
+    assert(!inParallelMode || curEventQueue() == xbar.eventQueue());
 
-    // add the port where the failed packet originated to the front of
-    // the waiting ports for the layer, this allows us to call retry
-    // on the port immediately if the crossbar layer is idle
-    waitingForLayer.push_front(waitingForPeer);
+    assert(state.load(std::memory_order_acquire) == WAITING_FOR_PEER);
 
-    // we are no longer waiting for the peer
-    waitingForPeer = NULL;
+    SrcType *retry_port = waitingForPeer.load(std::memory_order_relaxed);
+    waitingForPeer.store(nullptr, std::memory_order_relaxed);
 
-    // if the layer is idle, retry this port straight away, if we
-    // are busy, then simply let the port wait for its turn
-    if (state == IDLE) {
-        retryWaiting();
-    } else {
-        assert(state == BUSY);
-    }
+    retryWaiting(retry_port);
 }
 
 PortID
@@ -648,7 +639,7 @@ BaseXBar::Layer<SrcType, DstType>::drain()
     //We should check that we're not "doing" anything, and that noone is
     //waiting. We might be idle but have someone waiting if the device we
     //contacted for a retry didn't actually retry.
-    if (state != IDLE) {
+    if (state.load(std::memory_order_acquire) != IDLE) {
         DPRINTF(Drain, "Crossbar not drained\n");
         return DrainState::Draining;
     } else {

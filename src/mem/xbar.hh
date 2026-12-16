@@ -48,11 +48,13 @@
 
 #include <atomic>
 #include <deque>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 #include "base/addr_range_map.hh"
+#include "base/async_queue.hh"
 #include "base/types.hh"
 #include "mem/qport.hh"
 #include "params/BaseXBar.hh"
@@ -148,17 +150,15 @@ class BaseXBar : public ClockedObject
          * accordingly.
          *
          * @param src_port Source port
-         * @param busy_time Time to spend as a result of a failed send
          */
-        void failedTiming(SrcType* src_port, Tick busy_time);
+        void failedTiming(SrcType *src_port);
 
         void occupyLayer(Tick until);
 
         /**
-         * Send a retry to the port at the head of waitingForLayer. The
-         * caller must ensure that the list is not empty.
+         * Send a retry to the given port.
          */
-        void retryWaiting();
+        void retryWaiting(SrcType *retrying_port);
 
         /**
          * Handle a retry from a neighbouring module. This wraps
@@ -203,21 +203,33 @@ class BaseXBar : public ClockedObject
          * layer, or goes to a busy state if the port does not
          * immediately react to the retry by calling sendTiming.
          */
-        enum State { IDLE, BUSY, RETRY };
+        enum State
+        {
+            IDLE,
+            BUSY,
+            RETRY,
+            WAITING_FOR_PEER
+        };
 
-        State state;
+        std::atomic<State> state;
+
+        /** Serializes calls to tryTiming. */
+        std::mutex layerMutex;
 
         /**
          * A deque of ports that retry should be called on because
          * the original send was delayed due to a busy layer.
          */
-        std::deque<SrcType*> waitingForLayer;
+        AsyncQueue<SrcType *> waitingForLayer;
 
         /**
          * Track who is waiting for the retry when receiving it from a
          * peer. If no port is waiting NULL is stored.
          */
-        SrcType* waitingForPeer;
+        std::atomic<SrcType *> waitingForPeer;
+
+        /** The port being retried, the only one allowed to take RETRY. */
+        std::atomic<SrcType *> retryingPort;
 
         /**
          * Release the layer after being occupied and return to an
@@ -225,7 +237,6 @@ class BaseXBar : public ClockedObject
          * potential waiting port, or drain if asked to do so.
          */
         void releaseLayer();
-        EventFunctionWrapper releaseEvent;
 
         /**
          * Stats for occupancy and utilization. These stats capture
