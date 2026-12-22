@@ -204,6 +204,8 @@ class RubyPort : public ClockedObject
     bool recvTimingResp(PacketPtr pkt, PortID request_port_id);
 
     RubySystem *m_ruby_system;
+    Cycles m_pioRequestLatency;
+    Cycles m_pioResponseLatency;
     uint32_t m_version;
     AbstractController* m_controller;
     MessageBuffer* m_mandatory_q_ptr;

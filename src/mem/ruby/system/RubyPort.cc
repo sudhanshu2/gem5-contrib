@@ -58,6 +58,8 @@ namespace ruby
 RubyPort::RubyPort(const Params &p)
     : ClockedObject(p),
       m_ruby_system(p.ruby_system),
+      m_pioRequestLatency(p.pio_request_latency),
+      m_pioResponseLatency(p.pio_response_latency),
       m_version(p.version),
       m_controller(NULL),
       m_mandatory_q_ptr(NULL),
@@ -206,7 +208,9 @@ bool RubyPort::MemRequestPort::recvTimingResp(PacketPtr pkt)
             pkt->getAddr(), port->name());
 
     // attempt to send the response in the next cycle
-    port->schedTimingResp(pkt, curTick() + owner.m_ruby_system->clockPeriod());
+    port->schedTimingResp(pkt,
+                          curTick() + owner.m_pioResponseLatency *
+                                          owner.m_ruby_system->clockPeriod());
 
     return true;
 }
@@ -299,8 +303,9 @@ RubyPort::MemResponsePort::recvTimingReq(PacketPtr pkt)
 
             // send next cycle
             RubySystem *rs = owner.m_ruby_system;
-            owner.memRequestPort.schedTimingReq(pkt,
-                curTick() + rs->clockPeriod());
+            owner.memRequestPort.schedTimingReq(
+                pkt,
+                curTick() + owner.m_pioRequestLatency * rs->clockPeriod());
             return true;
         }
     }

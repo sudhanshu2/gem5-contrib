@@ -75,6 +75,9 @@ class RubyPort(ClockedObject):
         0, "Latency for enqueueing response pkts to peer"
     )
 
+    pio_request_latency = Param.Cycles(1, "Ruby pio request latency")
+    pio_response_latency = Param.Cycles(1, "Ruby pio response latency")
+
     using_ruby_tester = Param.Bool(False, "")
     no_retry_on_stall = Param.Bool(False, "")
     ruby_system = Param.RubySystem("Parent RubySystem object")
