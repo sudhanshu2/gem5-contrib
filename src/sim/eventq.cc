@@ -139,8 +139,8 @@ EventQueue::insert(Event *event)
         "%s: cannot insert event %s from event queue %s in parallel mode",
         name(), event->name(),
         curEventQueue() ? curEventQueue()->name() : "<none>");
-    gem5_assert(event->when() >= getCurTick(),
-                "Event must be inserted at or after the current tick.");
+    panic_if(event->when() < getCurTick(),
+        "Event must be inserted at or after the current tick.");
     // Deal with the head case
     if (!head || *event <= *head) {
         head = Event::insertBefore(event, head);
