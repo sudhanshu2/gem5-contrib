@@ -295,8 +295,13 @@ RubySystem::memWriteback()
 
     // Schedule an event to start cache cooldown
     DPRINTF(RubyCacheTrace, "Starting cache flush\n");
+    Tick curr_quantum = simQuantum;
+    if (simQuantum != 0) {
+        simQuantum = clockPeriod();
+    }
     enqueueRubyEvent(curTick());
     simulate();
+    simQuantum = curr_quantum;
     DPRINTF(RubyCacheTrace, "Cache flush complete\n");
 
     // Deschedule any events left on any event queue and restore their ticks
@@ -534,9 +539,14 @@ RubySystem::startup()
         // reset Ruby System's clock
         resetClock();
 
+        Tick curr_quantum = simQuantum;
+        if (simQuantum != 0) {
+            simQuantum = clockPeriod();
+        }
         // Schedule an event to start cache warmup
         enqueueRubyEvent(curTick());
         simulate();
+        simQuantum = curr_quantum;
 
         delete m_cache_recorder;
         m_cache_recorder = NULL;
