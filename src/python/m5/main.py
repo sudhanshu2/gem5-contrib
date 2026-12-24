@@ -128,6 +128,12 @@ def parse_options():
         help="Suppress printing a message when redirecting stdout or stderr",
     )
     option(
+        "--num-threads",
+        type="int",
+        default=0,
+        help="Number of threads for multi-threaded simulation",
+    )
+    option(
         "--stdout-file",
         metavar="FILE",
         default="simout.txt",

@@ -309,6 +309,11 @@ def instantiate(ckpt_dir=None):
     if not root:
         fatal("Need to instantiate Root() before calling instantiate()")
 
+    from m5 import options
+
+    if int(root.num_threads) == 0:
+        root.num_threads = options.num_threads
+
     _fix_all_objects(root)
 
     _dump_configs(root)
